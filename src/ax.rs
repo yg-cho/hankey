@@ -1,7 +1,6 @@
 use crate::screens::AxRect;
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize};
-use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
 
@@ -47,8 +46,6 @@ const FOCUSED_APPLICATION: &str = "AXFocusedApplication";
 const FOCUSED_WINDOW: &str = "AXFocusedWindow";
 const MAIN_WINDOW: &str = "AXMainWindow";
 const WINDOWS: &str = "AXWindows";
-const POSITION: &str = "AXPosition";
-const SIZE: &str = "AXSize";
 const FULL_SCREEN: &str = "AXFullScreen";
 
 fn copy(element: &AXUIElement, attribute: &'static str) -> Result<CFRetained<CFType>, AxError> {
@@ -61,19 +58,6 @@ fn copy(element: &AXUIElement, attribute: &'static str) -> Result<CFRetained<CFT
             attribute,
             code: code.0,
         }),
-    }
-}
-
-fn set(element: &AXUIElement, attribute: &'static str, value: &CFType) -> Result<(), AxError> {
-    let name = CFString::from_static_str(attribute);
-    let code = unsafe { element.set_attribute_value(&name, value) };
-    if code == AXError::Success {
-        Ok(())
-    } else {
-        Err(AxError::Call {
-            attribute,
-            code: code.0,
-        })
     }
 }
 
@@ -106,54 +90,60 @@ pub fn window(target: Target) -> Result<Window, AxError> {
     window_of(&app)
 }
 
-fn point(value: CFRetained<CFType>, attribute: &'static str) -> Result<CGPoint, AxError> {
-    let mut p = CGPoint::new(0.0, 0.0);
-    read_value(
-        value,
-        attribute,
-        AXValueType::CGPoint,
-        NonNull::from(&mut p).cast(),
-    )?;
-    Ok(p)
+/// # Safety
+///
+/// Given `KIND`, AXValueCreate reads and AXValueGetValue writes a `Self` at the pointer
+/// they get.
+unsafe trait FrameAttribute: Copy + Default {
+    const NAME: &'static str;
+    const KIND: AXValueType;
 }
 
-fn size(value: CFRetained<CFType>, attribute: &'static str) -> Result<CGSize, AxError> {
-    let mut s = CGSize::new(0.0, 0.0);
-    read_value(
-        value,
-        attribute,
-        AXValueType::CGSize,
-        NonNull::from(&mut s).cast(),
-    )?;
-    Ok(s)
+unsafe impl FrameAttribute for CGPoint {
+    const NAME: &'static str = "AXPosition";
+    const KIND: AXValueType = AXValueType::CGPoint;
 }
 
-fn read_value(
-    value: CFRetained<CFType>,
-    attribute: &'static str,
-    kind: AXValueType,
-    out: NonNull<c_void>,
-) -> Result<(), AxError> {
-    let unreadable = || AxError::Call {
-        attribute,
+unsafe impl FrameAttribute for CGSize {
+    const NAME: &'static str = "AXSize";
+    const KIND: AXValueType = AXValueType::CGSize;
+}
+
+fn get<T: FrameAttribute>(element: &AXUIElement) -> Result<T, AxError> {
+    let unreadable = AxError::Call {
+        attribute: T::NAME,
         code: AXError::IllegalArgument.0,
     };
-    let value = value.downcast::<AXValue>().map_err(|_| unreadable())?;
-    if unsafe { value.value(kind, out) } {
-        Ok(())
+    let Ok(value) = copy(element, T::NAME)?.downcast::<AXValue>() else {
+        return Err(unreadable);
+    };
+    let mut out = T::default();
+    if unsafe { value.value(T::KIND, NonNull::from(&mut out).cast()) } {
+        Ok(out)
     } else {
-        Err(unreadable())
+        Err(unreadable)
     }
 }
 
-fn ax_value<T>(kind: AXValueType, value: &T) -> CFRetained<AXValue> {
-    unsafe { AXValue::new(kind, NonNull::from(value).cast()) }.expect("AXValueCreate")
+fn set<T: FrameAttribute>(element: &AXUIElement, value: T) -> Result<(), AxError> {
+    let value =
+        unsafe { AXValue::new(T::KIND, NonNull::from(&value).cast()) }.expect("AXValueCreate");
+    let name = CFString::from_static_str(T::NAME);
+    let code = unsafe { element.set_attribute_value(&name, &value) };
+    if code == AXError::Success {
+        Ok(())
+    } else {
+        Err(AxError::Call {
+            attribute: T::NAME,
+            code: code.0,
+        })
+    }
 }
 
 impl Window {
     pub fn frame(&self) -> Result<AxRect, AxError> {
-        let p = point(copy(&self.0, POSITION)?, POSITION)?;
-        let s = size(copy(&self.0, SIZE)?, SIZE)?;
+        let p: CGPoint = get(&self.0)?;
+        let s: CGSize = get(&self.0)?;
         Ok(AxRect {
             x: p.x,
             y: p.y,
@@ -165,16 +155,14 @@ impl Window {
     /// Size, then position, then size again: the first size can be clamped to the
     /// display the window starts on.
     pub fn set_frame(&self, r: AxRect) -> Result<(), AxError> {
-        let size = ax_value(AXValueType::CGSize, &CGSize::new(r.w, r.h));
-        let position = ax_value(AXValueType::CGPoint, &CGPoint::new(r.x, r.y));
-        set(&self.0, SIZE, &size)?;
-        set(&self.0, POSITION, &position)?;
-        set(&self.0, SIZE, &size)
+        let size = CGSize::new(r.w, r.h);
+        set(&self.0, size)?;
+        set(&self.0, CGPoint::new(r.x, r.y))?;
+        set(&self.0, size)
     }
 
     pub fn set_position(&self, x: f64, y: f64) -> Result<(), AxError> {
-        let position = ax_value(AXValueType::CGPoint, &CGPoint::new(x, y));
-        set(&self.0, POSITION, &position)
+        set(&self.0, CGPoint::new(x, y))
     }
 
     pub fn is_full_screen(&self) -> bool {

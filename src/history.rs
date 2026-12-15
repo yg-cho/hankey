@@ -11,7 +11,11 @@ pub struct Ring {
 
 impl Default for Ring {
     fn default() -> Self {
-        Self { buf: [0; LEN], next: 0, len: 0 }
+        Self {
+            buf: [0; LEN],
+            next: 0,
+            len: 0,
+        }
     }
 }
 

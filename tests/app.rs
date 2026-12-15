@@ -1,4 +1,6 @@
-use salpi::app::{Action, App, Effect, Key, Mode, Request, Selection, SortKey, Target, rows, update};
+use salpi::app::{
+    Action, App, Effect, Key, Mode, Request, Selection, SortKey, Target, rows, update,
+};
 use salpi::collect::{Proc, ProcDetail, RunState, Snapshot};
 use salpi::control::ControlError;
 
@@ -22,7 +24,11 @@ fn readable(pid: u32, name: &str, cpu: f32, mem: u64, parent: u32) -> Proc {
 }
 
 fn unreadable(pid: u32, name: &str) -> Proc {
-    Proc { pid, name: name.to_string(), readable: None }
+    Proc {
+        pid,
+        name: name.to_string(),
+        readable: None,
+    }
 }
 
 fn snapshot() -> Snapshot {
@@ -73,14 +79,21 @@ fn select(app: &mut App, snap: &Snapshot, pid: u32) {
 }
 
 fn target(pid: u32, name: &str) -> Target {
-    Target { pid, start_time: 1_000 + pid as u64, name: name.to_string() }
+    Target {
+        pid,
+        start_time: 1_000 + pid as u64,
+        name: name.to_string(),
+    }
 }
 
 #[test]
 fn default_order_is_cpu_descending_with_unreadable_hidden() {
     let snap = snapshot();
     let app = app_on(&snap);
-    assert_eq!(pids(&app, &snap), vec![42, 77, TERMINAL, SELF, 1, SHELL, 420]);
+    assert_eq!(
+        pids(&app, &snap),
+        vec![42, 77, TERMINAL, SELF, 1, SHELL, 420]
+    );
     assert_eq!(app.selection, Selection::Top);
     assert_eq!(app.current(&rows(&app, &snap)), Some(42));
 }
@@ -111,13 +124,22 @@ fn sort_key_cycles_cpu_mem_pid_name() {
     let mut app = app_on(&snap);
     update(&mut app, Key::Char('s'), &snap);
     assert_eq!(app.sort, SortKey::Mem);
-    assert_eq!(pids(&app, &snap), vec![42, TERMINAL, 77, 1, SHELL, SELF, 420]);
+    assert_eq!(
+        pids(&app, &snap),
+        vec![42, TERMINAL, 77, 1, SHELL, SELF, 420]
+    );
     update(&mut app, Key::Char('s'), &snap);
     assert_eq!(app.sort, SortKey::Pid);
-    assert_eq!(pids(&app, &snap), vec![1, 42, 77, TERMINAL, SHELL, 420, SELF]);
+    assert_eq!(
+        pids(&app, &snap),
+        vec![1, 42, 77, TERMINAL, SHELL, 420, SELF]
+    );
     update(&mut app, Key::Char('s'), &snap);
     assert_eq!(app.sort, SortKey::Name);
-    assert_eq!(pids(&app, &snap), vec![1, 77, 42, SELF, 420, TERMINAL, SHELL]);
+    assert_eq!(
+        pids(&app, &snap),
+        vec![1, 77, 42, SELF, 420, TERMINAL, SHELL]
+    );
     update(&mut app, Key::Char('s'), &snap);
     assert_eq!(app.sort, SortKey::Cpu);
 }
@@ -129,7 +151,10 @@ fn reverse_flips_direction() {
     assert!(app.descending());
     update(&mut app, Key::Char('r'), &snap);
     assert!(!app.descending());
-    assert_eq!(pids(&app, &snap), vec![SHELL, 420, 1, SELF, TERMINAL, 77, 42]);
+    assert_eq!(
+        pids(&app, &snap),
+        vec![SHELL, 420, 1, SELF, TERMINAL, 77, 42]
+    );
 }
 
 #[test]
@@ -179,7 +204,11 @@ fn filter_keys_are_text_not_commands() {
     let snap = snapshot();
     let mut app = app_on(&snap);
     update(&mut app, Key::Char('/'), &snap);
-    let effect = press(&mut app, &snap, &[Key::Char('q'), Key::Char('x'), Key::Char('K')]);
+    let effect = press(
+        &mut app,
+        &snap,
+        &[Key::Char('q'), Key::Char('x'), Key::Char('K')],
+    );
     assert_eq!(effect, None);
     assert_eq!(app.mode, Mode::Filter);
     assert_eq!(app.filter, "qxK");
@@ -211,15 +240,27 @@ fn terminate_and_kill_wait_for_y() {
     select(&mut app, &snap, 420);
 
     assert_eq!(update(&mut app, Key::Char('x'), &snap), None);
-    let terminate = Request { target: target(420, "sleep"), action: Action::Terminate };
+    let terminate = Request {
+        target: target(420, "sleep"),
+        action: Action::Terminate,
+    };
     assert_eq!(app.mode, Mode::Confirm(terminate.clone()));
-    assert_eq!(update(&mut app, Key::Char('y'), &snap), Some(Effect::Apply(terminate)));
+    assert_eq!(
+        update(&mut app, Key::Char('y'), &snap),
+        Some(Effect::Apply(terminate))
+    );
     assert_eq!(app.mode, Mode::Browse);
 
     update(&mut app, Key::Char('K'), &snap);
-    let kill = Request { target: target(420, "sleep"), action: Action::Kill };
+    let kill = Request {
+        target: target(420, "sleep"),
+        action: Action::Kill,
+    };
     assert_eq!(app.mode, Mode::Confirm(kill.clone()));
-    assert_eq!(update(&mut app, Key::Char('y'), &snap), Some(Effect::Apply(kill)));
+    assert_eq!(
+        update(&mut app, Key::Char('y'), &snap),
+        Some(Effect::Apply(kill))
+    );
 }
 
 #[test]
@@ -242,11 +283,17 @@ fn suspend_and_resume_apply_without_confirm() {
     select(&mut app, &snap, 420);
     assert_eq!(
         update(&mut app, Key::Char('z'), &snap),
-        Some(Effect::Apply(Request { target: target(420, "sleep"), action: Action::Suspend }))
+        Some(Effect::Apply(Request {
+            target: target(420, "sleep"),
+            action: Action::Suspend
+        }))
     );
     assert_eq!(
         update(&mut app, Key::Char('c'), &snap),
-        Some(Effect::Apply(Request { target: target(420, "sleep"), action: Action::Resume }))
+        Some(Effect::Apply(Request {
+            target: target(420, "sleep"),
+            action: Action::Resume
+        }))
     );
     assert_eq!(app.mode, Mode::Browse);
 }
@@ -254,10 +301,21 @@ fn suspend_and_resume_apply_without_confirm() {
 #[test]
 fn unmoved_selection_confirms_every_action_and_pins_the_top_row() {
     let snap = snapshot();
-    for action in [Action::Terminate, Action::Kill, Action::Suspend, Action::Resume] {
+    for action in [
+        Action::Terminate,
+        Action::Kill,
+        Action::Suspend,
+        Action::Resume,
+    ] {
         let mut app = app_on(&snap);
         assert_eq!(update(&mut app, Key::Char(action.spec().key), &snap), None);
-        assert_eq!(app.mode, Mode::Confirm(Request { target: target(42, "Safari"), action }));
+        assert_eq!(
+            app.mode,
+            Mode::Confirm(Request {
+                target: target(42, "Safari"),
+                action
+            })
+        );
         assert_eq!(app.selection, Selection::Pid(42));
     }
 }
@@ -278,7 +336,10 @@ fn confirm_from_unmoved_selection_applies_to_the_pinned_pid_after_resort() {
     assert_eq!(pids(&app, &next)[0], 420);
     assert_eq!(
         update(&mut app, Key::Char('y'), &next),
-        Some(Effect::Apply(Request { target: target(42, "Safari"), action: Action::Suspend }))
+        Some(Effect::Apply(Request {
+            target: target(42, "Safari"),
+            action: Action::Suspend
+        }))
     );
     assert_eq!(app.selection, Selection::Pid(42));
 }
@@ -322,7 +383,13 @@ fn ancestors_refuse_suspend_only() {
 
     select(&mut app, &snap, SHELL);
     update(&mut app, Key::Char('x'), &snap);
-    assert!(matches!(app.mode, Mode::Confirm(Request { action: Action::Terminate, .. })));
+    assert!(matches!(
+        app.mode,
+        Mode::Confirm(Request {
+            action: Action::Terminate,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -431,7 +498,10 @@ fn scroll_keeps_selection_visible() {
 fn control_results_become_status_line() {
     let snap = snapshot();
     let mut app = app_on(&snap);
-    let req = Request { target: target(420, "sleep"), action: Action::Suspend };
+    let req = Request {
+        target: target(420, "sleep"),
+        action: Action::Suspend,
+    };
     app.on_applied(&req, Ok(()));
     assert_eq!(app.status.as_deref(), Some("sleep(420) 일시 정지 완료"));
     app.on_applied(&req, Err(ControlError::Gone));

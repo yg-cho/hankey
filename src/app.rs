@@ -59,7 +59,10 @@ pub const ACTIONS: [ActionSpec; 4] = [
 const _: () = {
     let mut i = 0;
     while i < ACTIONS.len() {
-        assert!(ACTIONS[i].action as usize == i, "ACTIONS rows must follow Action order");
+        assert!(
+            ACTIONS[i].action as usize == i,
+            "ACTIONS rows must follow Action order"
+        );
         i += 1;
     }
 };
@@ -200,19 +203,30 @@ impl App {
         let row = match self.selection {
             Selection::Top => 0,
             Selection::Pid(pid) => {
-                let row = rows.iter().position(|p| p.pid == pid).unwrap_or(self.fallback_row.min(last));
+                let row = rows
+                    .iter()
+                    .position(|p| p.pid == pid)
+                    .unwrap_or(self.fallback_row.min(last));
                 self.selection = Selection::Pid(rows[row].pid);
                 row
             }
         };
         self.fallback_row = row;
         let page = self.page.max(1);
-        self.scroll = self.scroll.clamp(row.saturating_sub(page - 1), row).min(rows.len().saturating_sub(page));
+        self.scroll = self
+            .scroll
+            .clamp(row.saturating_sub(page - 1), row)
+            .min(rows.len().saturating_sub(page));
     }
 
     pub fn on_applied(&mut self, req: &Request, result: Result<(), ControlError>) {
         self.status = Some(match result {
-            Ok(()) => format!("{}({}) {} 완료", req.target.name, req.target.pid, req.action.spec().label),
+            Ok(()) => format!(
+                "{}({}) {} 완료",
+                req.target.name,
+                req.target.pid,
+                req.action.spec().label
+            ),
             Err(e) => e.to_string(),
         });
     }
@@ -247,7 +261,9 @@ pub fn rows<'a>(app: &App, snap: &'a Snapshot) -> Vec<&'a Proc> {
         .iter()
         .filter(|p| app.show_unreadable || p.readable.is_some())
         .filter(|p| {
-            needle.is_empty() || p.name.to_lowercase().contains(&needle) || p.pid.to_string() == needle
+            needle.is_empty()
+                || p.name.to_lowercase().contains(&needle)
+                || p.pid.to_string() == needle
         })
         .collect();
     rows.sort_by(|a, b| compare(app, a, b));
@@ -265,7 +281,11 @@ fn compare(app: &App, a: &Proc, b: &Proc) -> Ordering {
                 (SortKey::Name, ..) => lowercase(&a.name).cmp(lowercase(&b.name)),
                 _ => a.pid.cmp(&b.pid),
             };
-            if app.reverse { natural.reverse() } else { natural }
+            if app.reverse {
+                natural.reverse()
+            } else {
+                natural
+            }
         })
         .then(a.pid.cmp(&b.pid))
 }
@@ -314,7 +334,9 @@ fn filter_input(app: &mut App, key: Key, snap: &Snapshot) {
 
 fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
     let rows = rows(app, snap);
-    let Some(last) = rows.len().checked_sub(1) else { return };
+    let Some(last) = rows.len().checked_sub(1) else {
+        return;
+    };
     let row = match app.selection {
         Selection::Top => 0,
         Selection::Pid(pid) => rows.iter().position(|p| p.pid == pid).unwrap_or(0),
@@ -343,7 +365,10 @@ fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> 
             None
         }
         Ok(target) => {
-            let req = Request { target, action: spec.action };
+            let req = Request {
+                target,
+                action: spec.action,
+            };
             if confirm {
                 app.mode = Mode::Confirm(req);
                 None
@@ -358,18 +383,30 @@ fn needs_confirmation(spec: &ActionSpec, selection: Selection) -> bool {
     spec.confirm || selection == Selection::Top
 }
 
-fn target_for(self_pid: u32, proc: &Proc, action: Action, snap: &Snapshot) -> Result<Target, ControlError> {
+fn target_for(
+    self_pid: u32,
+    proc: &Proc,
+    action: Action,
+    snap: &Snapshot,
+) -> Result<Target, ControlError> {
     control::check_pid(proc.pid, self_pid)?;
     let detail = proc.readable.as_ref().ok_or(ControlError::Unreadable)?;
     if action == Action::Suspend && is_ancestor(snap, self_pid, proc.pid) {
         return Err(ControlError::Ancestor);
     }
-    Ok(Target { pid: proc.pid, start_time: detail.start_time, name: proc.name.clone() })
+    Ok(Target {
+        pid: proc.pid,
+        start_time: detail.start_time,
+        name: proc.name.clone(),
+    })
 }
 
 fn is_ancestor(snap: &Snapshot, self_pid: u32, pid: u32) -> bool {
     let parent_of = |child: u32| {
-        snap.procs.iter().find(|p| p.pid == child).and_then(|p| p.readable.as_ref()?.parent)
+        snap.procs
+            .iter()
+            .find(|p| p.pid == child)
+            .and_then(|p| p.readable.as_ref()?.parent)
     };
     let ancestors = std::iter::successors(parent_of(self_pid), |&p| parent_of(p));
     let longest_acyclic_chain = snap.procs.len();

@@ -203,8 +203,12 @@ impl Sampler {
                 available: d.available_space(),
             });
         }
-        snap.disks.sort_by(|a, b| (a.mount != "/", &a.mount).cmp(&(b.mount != "/", &b.mount)));
-        snap.disk_io = IoRate { read: per_second(read, elapsed), write: per_second(write, elapsed) };
+        snap.disks
+            .sort_by(|a, b| (a.mount != "/", &a.mount).cmp(&(b.mount != "/", &b.mount)));
+        snap.disk_io = IoRate {
+            read: per_second(read, elapsed),
+            write: per_second(write, elapsed),
+        };
 
         let (mut rx, mut tx) = (0, 0);
         for (name, data) in self.nets.iter() {
@@ -213,7 +217,10 @@ impl Sampler {
                 tx += data.transmitted();
             }
         }
-        snap.net = NetRate { rx: per_second(rx, elapsed), tx: per_second(tx, elapsed) };
+        snap.net = NetRate {
+            rx: per_second(rx, elapsed),
+            tx: per_second(tx, elapsed),
+        };
 
         if self.tick.is_multiple_of(PROCESS_LIST_EVERY_TICKS) {
             self.refresh_processes(snap);
@@ -223,7 +230,8 @@ impl Sampler {
 
     pub fn refresh_processes(&mut self, snap: &mut Snapshot) {
         let kind = ProcessRefreshKind::nothing().with_cpu();
-        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        self.sys
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
 
         let users = &mut self.users;
         snap.procs.clear();
@@ -236,10 +244,15 @@ impl Sampler {
                 user: user_name(users, **uid),
                 cpu: p.cpu_usage(),
                 mem: phys_footprint(pid).unwrap_or(0),
-                state: kernel_info(pid).map_or(RunState::Unknown, |k| RunState::from_kernel(k.status)),
+                state: kernel_info(pid)
+                    .map_or(RunState::Unknown, |k| RunState::from_kernel(k.status)),
                 start_time: p.start_time(),
             });
-            Proc { pid, name: p.name().to_string_lossy().into_owned(), readable }
+            Proc {
+                pid,
+                name: p.name().to_string_lossy().into_owned(),
+                readable,
+            }
         }));
     }
 }
@@ -255,10 +268,19 @@ pub(crate) fn kernel_info(pid: u32) -> io::Result<KernelInfo> {
     let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
     let size = mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut c_void, size)
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut c_void,
+            size,
+        )
     };
     if n == size {
-        Ok(KernelInfo { status: info.pbi_status, start_time: info.pbi_start_tvsec })
+        Ok(KernelInfo {
+            status: info.pbi_status,
+            start_time: info.pbi_start_tvsec,
+        })
     } else {
         let err = io::Error::last_os_error();
         Err(match err.raw_os_error() {
@@ -273,7 +295,11 @@ fn phys_footprint(pid: u32) -> Option<u64> {
     let mut info: libc::rusage_info_v0 = unsafe { mem::zeroed() };
     // SAFETY: flavor V0 makes the kernel write one `rusage_info_v0` into `info`.
     let rc = unsafe {
-        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, &mut info as *mut _ as *mut libc::rusage_info_t)
+        libc::proc_pid_rusage(
+            pid,
+            libc::RUSAGE_INFO_V0,
+            &mut info as *mut _ as *mut libc::rusage_info_t,
+        )
     };
     (rc == 0).then_some(info.ri_phys_footprint)
 }
@@ -290,11 +316,18 @@ fn memory_pressure() -> Pressure {
             0,
         )
     };
-    if rc == 0 { Pressure::from_level(level) } else { Pressure::Unknown }
+    if rc == 0 {
+        Pressure::from_level(level)
+    } else {
+        Pressure::Unknown
+    }
 }
 
 fn user_name(cache: &mut HashMap<u32, String>, uid: u32) -> String {
-    cache.entry(uid).or_insert_with(|| lookup_user(uid).unwrap_or_else(|| uid.to_string())).clone()
+    cache
+        .entry(uid)
+        .or_insert_with(|| lookup_user(uid).unwrap_or_else(|| uid.to_string()))
+        .clone()
 }
 
 fn lookup_user(uid: u32) -> Option<String> {
@@ -306,5 +339,9 @@ fn lookup_user(uid: u32) -> Option<String> {
         return None;
     }
     // SAFETY: on success `pw_name` points to a NUL-terminated string inside `buf`.
-    Some(unsafe { CStr::from_ptr(pwd.pw_name) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(pwd.pw_name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }

@@ -29,7 +29,11 @@ fn readable(pid: u32, name: &str, cpu: f32, mem: u64, state: RunState) -> Proc {
 
 fn snapshot() -> Snapshot {
     Snapshot {
-        cpu: Cpu { total: 23.5, cores: vec![10.0, 90.0, 0.0, 100.0], load: [1.25, 1.5, 2.0] },
+        cpu: Cpu {
+            total: 23.5,
+            cores: vec![10.0, 90.0, 0.0, 100.0],
+            load: [1.25, 1.5, 2.0],
+        },
         mem: Mem {
             total: 16 * GB,
             used: 8 * GB,
@@ -38,17 +42,39 @@ fn snapshot() -> Snapshot {
             pressure: Pressure::Warn,
         },
         disks: vec![
-            Disk { mount: "/".to_string(), total: 500 * GB, available: 250 * GB },
-            Disk { mount: "/Volumes/USB".to_string(), total: 4 * GB, available: 3 * GB },
+            Disk {
+                mount: "/".to_string(),
+                total: 500 * GB,
+                available: 250 * GB,
+            },
+            Disk {
+                mount: "/Volumes/USB".to_string(),
+                total: 4 * GB,
+                available: 3 * GB,
+            },
         ],
-        disk_io: IoRate { read: 2048, write: 0 },
-        net: NetRate { rx: 1536 * 1024, tx: 512 },
+        disk_io: IoRate {
+            read: 2048,
+            write: 0,
+        },
+        net: NetRate {
+            rx: 1536 * 1024,
+            tx: 512,
+        },
         procs: vec![
             readable(42, "Safari", 50.0, 2 * GB, RunState::Run),
             readable(77, "mds", 20.0, 100 * 1024 * 1024, RunState::Run),
             readable(420, "sleep", 0.0, 1024 * 1024, RunState::Stop),
-            Proc { pid: 88, name: "WindowServer".to_string(), readable: None },
-            Proc { pid: 9, name: "kernel_task".to_string(), readable: None },
+            Proc {
+                pid: 88,
+                name: "WindowServer".to_string(),
+                readable: None,
+            },
+            Proc {
+                pid: 9,
+                name: "kernel_task".to_string(),
+                readable: None,
+            },
         ],
     }
 }
@@ -96,9 +122,12 @@ fn screen(buf: &Buffer) -> String {
 }
 
 fn row_of(buf: &Buffer, needle: &str) -> usize {
-    lines(buf).iter().position(|l| l.contains(needle)).unwrap_or_else(|| {
-        panic!("{needle:?} not on screen:\n{}", screen(buf));
-    })
+    lines(buf)
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| {
+            panic!("{needle:?} not on screen:\n{}", screen(buf));
+        })
 }
 
 fn app_on(snap: &Snapshot) -> App {
@@ -147,7 +176,10 @@ fn wide_screen_lists_processes_and_hides_unreadable() {
     let buf = render(100, 30, &mut app_on(&snap), &snap);
     let header = &lines(&buf)[row_of(&buf, "PID")];
     for column in ["이름", "사용자", "CPU%", "메모리", "상태"] {
-        assert!(header.contains(column), "{column:?} not in header {header:?}");
+        assert!(
+            header.contains(column),
+            "{column:?} not in header {header:?}"
+        );
     }
     let safari = &lines(&buf)[row_of(&buf, "Safari")];
     for cell in ["42", "ygcho", "50.0", "2.0 GB", "실행"] {
@@ -190,7 +222,11 @@ fn unreadable_rows_show_dashes_when_toggled() {
     update(&mut app, Key::Char('a'), &snap);
     let buf = render(100, 30, &mut app, &snap);
     let row = &lines(&buf)[row_of(&buf, "WindowServer")];
-    assert_eq!(row.split_whitespace().filter(|t| *t == "-").count(), 4, "{row:?}");
+    assert_eq!(
+        row.split_whitespace().filter(|t| *t == "-").count(),
+        4,
+        "{row:?}"
+    );
     assert!(row_of(&buf, "WindowServer") > row_of(&buf, "sleep"));
     assert!(row_of(&buf, "kernel_task") > row_of(&buf, "sleep"));
 }
@@ -242,7 +278,10 @@ fn confirm_window_names_process_and_signal() {
     update(&mut app, Key::Char('x'), &snap);
     let text = screen(&render(100, 30, &mut app, &snap));
     assert!(text.contains("sleep(420)"), "{text}");
-    assert!(text.contains("종료 요청(SIGTERM) 신호를 보낼까요?"), "{text}");
+    assert!(
+        text.contains("종료 요청(SIGTERM) 신호를 보낼까요?"),
+        "{text}"
+    );
     assert!(text.contains("y 승인 · 그 밖의 키 취소"));
 }
 
@@ -251,11 +290,18 @@ fn confirm_window_fits_small_screen() {
     let snap = snapshot();
     let mut app = app_on(&snap);
     app.mode = salpi::app::Mode::Confirm(Request {
-        target: Target { pid: 420, start_time: 1420, name: "sleep".to_string() },
+        target: Target {
+            pid: 420,
+            start_time: 1420,
+            name: "sleep".to_string(),
+        },
         action: Action::Kill,
     });
     let text = screen(&render(60, 10, &mut app, &snap));
-    assert!(text.contains("강제 종료(SIGKILL) 신호를 보낼까요?"), "{text}");
+    assert!(
+        text.contains("강제 종료(SIGKILL) 신호를 보낼까요?"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -291,10 +337,19 @@ fn bottom_line_shows_filter_input_then_control_result() {
 
     update(&mut app, Key::Enter, &snap);
     let req = Request {
-        target: Target { pid: 42, start_time: 1042, name: "Safari".to_string() },
+        target: Target {
+            pid: 42,
+            start_time: 1042,
+            name: "Safari".to_string(),
+        },
         action: Action::Suspend,
     };
     app.on_applied(&req, Ok(()));
     let buf = render(100, 30, &mut app, &snap);
-    assert!(lines(&buf).last().unwrap().contains("Safari(42) 일시 정지 완료"));
+    assert!(
+        lines(&buf)
+            .last()
+            .unwrap()
+            .contains("Safari(42) 일시 정지 완료")
+    );
 }

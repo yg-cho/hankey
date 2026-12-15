@@ -54,7 +54,11 @@ fn sample_includes_own_process_with_details() {
     sampler.sample(&mut snap);
 
     let me = std::process::id();
-    let own = snap.procs.iter().find(|p| p.pid == me).expect("own pid in snapshot");
+    let own = snap
+        .procs
+        .iter()
+        .find(|p| p.pid == me)
+        .expect("own pid in snapshot");
     let detail = own.readable.as_ref().expect("own process is readable");
     assert!(!detail.user.is_empty());
     assert!(detail.start_time > 0);
@@ -71,10 +75,18 @@ fn process_memory_is_physical_footprint() {
     let own_mem = |sampler: &mut Sampler, snap: &mut Snapshot| {
         sampler.refresh_processes(snap);
         let me = std::process::id();
-        snap.procs.iter().find(|p| p.pid == me).and_then(|p| p.readable.as_ref()).expect("own detail").mem
+        snap.procs
+            .iter()
+            .find(|p| p.pid == me)
+            .and_then(|p| p.readable.as_ref())
+            .expect("own detail")
+            .mem
     };
     let touch = |ptr: *const u8, len: usize| {
-        let sum = (0..len).step_by(4096).map(|i| unsafe { ptr.add(i).read_volatile() } as u64).sum::<u64>();
+        let sum = (0..len)
+            .step_by(4096)
+            .map(|i| unsafe { ptr.add(i).read_volatile() } as u64)
+            .sum::<u64>();
         std::hint::black_box(sum);
     };
     let mut sampler = Sampler::new().expect("sampler");
@@ -86,7 +98,14 @@ fn process_memory_is_physical_footprint() {
     let before = own_mem(&mut sampler, &mut snap);
     let mapped = unsafe {
         use std::os::fd::AsRawFd;
-        libc::mmap(std::ptr::null_mut(), 128 * MB, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+        libc::mmap(
+            std::ptr::null_mut(),
+            128 * MB,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            file.as_raw_fd(),
+            0,
+        )
     };
     assert_ne!(mapped, libc::MAP_FAILED);
     touch(mapped as *const u8, 128 * MB);
@@ -122,7 +141,11 @@ fn sample_fills_summary_values() {
     let root = snap.disks.first().expect("root disk listed first");
     assert_eq!(root.mount, "/");
     assert!(root.total > 0 && root.available <= root.total);
-    assert!(snap.disks.iter().all(|d| !d.mount.starts_with("/System/Volumes")));
+    assert!(
+        snap.disks
+            .iter()
+            .all(|d| !d.mount.starts_with("/System/Volumes"))
+    );
 }
 
 #[test]
@@ -138,8 +161,14 @@ fn disk_write_rate_updates_on_every_sample() {
         std::thread::sleep(std::time::Duration::from_millis(20));
         sampler.sample(&mut snap);
         let write = snap.disk_io.write;
-        assert!(write > 0, "sample {i}: no write rate after a synced 1 MB write");
-        assert!(write < 100_000_000_000, "sample {i}: {write} B/s is a lifetime total, not a rate");
+        assert!(
+            write > 0,
+            "sample {i}: no write rate after a synced 1 MB write"
+        );
+        assert!(
+            write < 100_000_000_000,
+            "sample {i}: {write} B/s is a lifetime total, not a rate"
+        );
     }
     let _ = std::fs::remove_file(&path);
     assert_eq!(snap.disks.first().map(|d| d.mount.as_str()), Some("/"));
@@ -154,7 +183,11 @@ fn other_users_processes_carry_no_detail() {
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
 
-    let launchd = snap.procs.iter().find(|p| p.pid == 1).expect("launchd listed");
+    let launchd = snap
+        .procs
+        .iter()
+        .find(|p| p.pid == 1)
+        .expect("launchd listed");
     assert!(!launchd.name.is_empty());
     assert_eq!(launchd.readable, None);
 }

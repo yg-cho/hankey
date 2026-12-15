@@ -39,14 +39,19 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String>
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--interval" => {
-                let value = args.next().ok_or("--interval 뒤에 밀리초 값이 필요합니다")?;
-                interval =
-                    value.parse().map_err(|_| format!("--interval 값이 올바르지 않습니다: {value}"))?;
+                let value = args
+                    .next()
+                    .ok_or("--interval 뒤에 밀리초 값이 필요합니다")?;
+                interval = value
+                    .parse()
+                    .map_err(|_| format!("--interval 값이 올바르지 않습니다: {value}"))?;
             }
             other => return Err(format!("알 수 없는 인자입니다: {other}")),
         }
     }
-    Ok(Command::Run(Duration::from_millis(interval.max(MIN_INTERVAL_MS))))
+    Ok(Command::Run(Duration::from_millis(
+        interval.max(MIN_INTERVAL_MS),
+    )))
 }
 
 fn to_key(event: KeyEvent) -> Option<Key> {
@@ -160,8 +165,14 @@ mod tests {
 
     #[test]
     fn interval_is_read_and_floored_at_250() {
-        assert_eq!(parse(&["--interval", "500"]), Ok(Command::Run(Duration::from_millis(500))));
-        assert_eq!(parse(&["--interval", "100"]), Ok(Command::Run(Duration::from_millis(250))));
+        assert_eq!(
+            parse(&["--interval", "500"]),
+            Ok(Command::Run(Duration::from_millis(500)))
+        );
+        assert_eq!(
+            parse(&["--interval", "100"]),
+            Ok(Command::Run(Duration::from_millis(250)))
+        );
     }
 
     #[test]
@@ -185,7 +196,13 @@ mod tests {
         assert_eq!(to_key(ctrl_x), None);
         let shift_k = KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT);
         assert_eq!(to_key(shift_k), Some(Key::Char('K')));
-        assert_eq!(to_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)), Some(Key::Up));
-        assert_eq!(to_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE)), None);
+        assert_eq!(
+            to_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            Some(Key::Up)
+        );
+        assert_eq!(
+            to_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE)),
+            None
+        );
     }
 }

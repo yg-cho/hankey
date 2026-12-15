@@ -11,7 +11,12 @@ struct SleepChild(Child);
 
 impl SleepChild {
     fn spawn() -> Self {
-        Self(Command::new("sleep").arg("300").spawn().expect("spawn sleep"))
+        Self(
+            Command::new("sleep")
+                .arg("300")
+                .spawn()
+                .expect("spawn sleep"),
+        )
     }
 
     fn pid(&self) -> u32 {
@@ -32,9 +37,17 @@ impl Drop for SleepChild {
 
 fn target_of(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32) -> Target {
     sampler.refresh_processes(snap);
-    let proc = snap.procs.iter().find(|p| p.pid == pid).expect("child in snapshot");
+    let proc = snap
+        .procs
+        .iter()
+        .find(|p| p.pid == pid)
+        .expect("child in snapshot");
     let detail = proc.readable.as_ref().expect("own child is readable");
-    Target { pid, start_time: detail.start_time, name: proc.name.clone() }
+    Target {
+        pid,
+        start_time: detail.start_time,
+        name: proc.name.clone(),
+    }
 }
 
 fn wait_for_state(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32, want: RunState) {
@@ -50,7 +63,10 @@ fn wait_for_state(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32, want: Ru
         if state == Some(want) {
             return;
         }
-        assert!(Instant::now() < deadline, "pid {pid} state {state:?}, wanted {want:?}");
+        assert!(
+            Instant::now() < deadline,
+            "pid {pid} state {state:?}, wanted {want:?}"
+        );
         sleep(Duration::from_millis(50));
     }
 }
@@ -65,7 +81,12 @@ fn suspend_resume_then_terminate_a_child() {
     assert_eq!(target.name, "sleep");
     wait_for_state(&mut sampler, &mut snap, pid, RunState::Run);
 
-    let send = |action| apply(&Request { target: target.clone(), action });
+    let send = |action| {
+        apply(&Request {
+            target: target.clone(),
+            action,
+        })
+    };
 
     assert_eq!(send(Action::Suspend), Ok(()));
     wait_for_state(&mut sampler, &mut snap, pid, RunState::Stop);
@@ -87,7 +108,10 @@ fn request_with_other_start_time_is_refused_and_child_lives() {
     let mut target = target_of(&mut sampler, &mut snap, pid);
     target.start_time -= 1;
 
-    let result = apply(&Request { target, action: Action::Terminate });
+    let result = apply(&Request {
+        target,
+        action: Action::Terminate,
+    });
 
     assert_eq!(result, Err(ControlError::Changed));
     sleep(Duration::from_millis(100));
@@ -102,7 +126,13 @@ fn kill_ends_a_child_with_sigkill() {
     let mut snap = Snapshot::default();
     let target = target_of(&mut sampler, &mut snap, pid);
 
-    assert_eq!(apply(&Request { target, action: Action::Kill }), Ok(()));
+    assert_eq!(
+        apply(&Request {
+            target,
+            action: Action::Kill
+        }),
+        Ok(())
+    );
     let status = child.0.wait().expect("wait");
     assert_eq!(status.signal(), Some(libc::SIGKILL));
 }

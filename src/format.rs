@@ -24,7 +24,12 @@ pub fn bytes(n: u64) -> String {
 pub fn used_of(used: u64, total: u64) -> String {
     match unit_of(total) {
         0 => format!("{used} / {total} B"),
-        unit => format!("{:.1} / {:.1} {}", scaled(used, unit), scaled(total, unit), UNITS[unit]),
+        unit => format!(
+            "{:.1} / {:.1} {}",
+            scaled(used, unit),
+            scaled(total, unit),
+            UNITS[unit]
+        ),
     }
 }
 

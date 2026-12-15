@@ -20,7 +20,9 @@ impl fmt::Display for ControlError {
         match self {
             Self::Protected => f.write_str("PID 0 · 1 은 제어할 수 없습니다"),
             Self::Myself => f.write_str("salpi 자신은 제어할 수 없습니다"),
-            Self::Unreadable => f.write_str("조회할 수 없는 프로세스입니다. sudo 로 실행하면 가능합니다"),
+            Self::Unreadable => {
+                f.write_str("조회할 수 없는 프로세스입니다. sudo 로 실행하면 가능합니다")
+            }
             Self::Ancestor => f.write_str("salpi 를 실행한 터미널 · 셸은 일시 정지할 수 없습니다"),
             Self::Changed => f.write_str("프로세스가 바뀌었습니다"),
             Self::PermissionDenied => f.write_str("권한이 없습니다. sudo 로 실행하면 가능합니다"),

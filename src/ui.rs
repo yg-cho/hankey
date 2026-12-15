@@ -59,7 +59,11 @@ fn layout(area: Rect) -> Option<Areas> {
         let [c, d] = halves.areas(bottom);
         [a, b, c, d]
     };
-    Some(Areas { panels, table, status })
+    Some(Areas {
+        panels,
+        table,
+        status,
+    })
 }
 
 pub fn table_rows(width: u16, height: u16) -> usize {
@@ -71,7 +75,9 @@ pub fn table_rows(width: u16, height: u16) -> usize {
 pub fn draw(frame: &mut Frame, app: &App, snap: &Snapshot, hist: &History) {
     let area = frame.area();
     let Some(areas) = layout(area) else {
-        let [middle] = Layout::vertical([Constraint::Length(1)]).flex(Flex::Center).areas(area);
+        let [middle] = Layout::vertical([Constraint::Length(1)])
+            .flex(Flex::Center)
+            .areas(area);
         frame.render_widget(Paragraph::new("창을 키워 주세요").centered(), middle);
         return;
     };
@@ -92,7 +98,10 @@ pub fn draw(frame: &mut Frame, app: &App, snap: &Snapshot, hist: &History) {
 }
 
 fn panel(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, graph: Option<Sparkline>) {
-    let block = Block::bordered().title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
+    let block = Block::bordered().title(Span::styled(
+        title,
+        Style::new().add_modifier(Modifier::BOLD),
+    ));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let text_height = (lines.len() as u16).min(inner.height);
@@ -127,9 +136,18 @@ fn cpu_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
     let lines = vec![
         Line::from(format!("전체 {:.1}%", snap.cpu.total)),
         Line::from(format!("부하 {one:.2} {five:.2} {fifteen:.2}")),
-        Line::from(vec![Span::raw("코어 "), Span::styled(cores, Style::new().fg(Color::Green))]),
+        Line::from(vec![
+            Span::raw("코어 "),
+            Span::styled(cores, Style::new().fg(Color::Green)),
+        ]),
     ];
-    panel(frame, area, " CPU ", lines, Some(trend(&hist.cpu, Some(100), Color::Green)));
+    panel(
+        frame,
+        area,
+        " CPU ",
+        lines,
+        Some(trend(&hist.cpu, Some(100), Color::Green)),
+    );
 }
 
 fn mem_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
@@ -142,20 +160,34 @@ fn mem_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
     };
     let lines = vec![
         Line::from(format!("사용 {}", used_of(m.used, m.total))),
-        Line::from(vec![Span::raw("압력 "), Span::styled(label, Style::new().fg(color))]),
+        Line::from(vec![
+            Span::raw("압력 "),
+            Span::styled(label, Style::new().fg(color)),
+        ]),
         Line::from(format!("스왑 {}", used_of(m.swap_used, m.swap_total))),
     ];
-    panel(frame, area, " MEM ", lines, Some(trend(&hist.mem, Some(m.total), Color::Magenta)));
+    panel(
+        frame,
+        area,
+        " MEM ",
+        lines,
+        Some(trend(&hist.mem, Some(m.total), Color::Magenta)),
+    );
 }
 
 fn disk_line(d: &Disk) -> Line<'static> {
     let used = d.total.saturating_sub(d.available);
     let name = d.mount.strip_prefix("/Volumes/").unwrap_or(&d.mount);
-    Line::from(format!("{name} {}% {}", percent(used, d.total), used_of(used, d.total)))
+    Line::from(format!(
+        "{name} {}% {}",
+        percent(used, d.total),
+        used_of(used, d.total)
+    ))
 }
 
 fn disk_panel(frame: &mut Frame, area: Rect, snap: &Snapshot) {
-    let (root, external): (Vec<&Disk>, Vec<&Disk>) = snap.disks.iter().partition(|d| d.mount == "/");
+    let (root, external): (Vec<&Disk>, Vec<&Disk>) =
+        snap.disks.iter().partition(|d| d.mount == "/");
     let mut lines: Vec<Line> = root.into_iter().map(disk_line).collect();
     lines.push(Line::from(format!("읽기 {}", rate(snap.disk_io.read))));
     lines.push(Line::from(format!("쓰기 {}", rate(snap.disk_io.write))));
@@ -168,7 +200,13 @@ fn net_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
         Line::from(format!("받기 {}", rate(snap.net.rx))),
         Line::from(format!("보내기 {}", rate(snap.net.tx))),
     ];
-    panel(frame, area, " NET ", lines, Some(trend(&hist.net, None, Color::Cyan)));
+    panel(
+        frame,
+        area,
+        " NET ",
+        lines,
+        Some(trend(&hist.net, None, Color::Cyan)),
+    );
 }
 
 fn state_label(state: RunState) -> &'static str {
@@ -206,13 +244,21 @@ fn process_row(p: &Proc, selected: bool) -> Row<'static> {
         ])
         .style(DIM),
     };
-    if selected { row.style(Style::new().add_modifier(Modifier::REVERSED)) } else { row }
+    if selected {
+        row.style(Style::new().add_modifier(Modifier::REVERSED))
+    } else {
+        row
+    }
 }
 
 fn process_table(frame: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let rows = app::rows(app, snap);
     let arrow = if app.descending() { "↓" } else { "↑" };
-    let mut title = format!(" 프로세스 {}개 · 정렬 {} {arrow}", rows.len(), app.sort.label());
+    let mut title = format!(
+        " 프로세스 {}개 · 정렬 {} {arrow}",
+        rows.len(),
+        app.sort.label()
+    );
     let hidden = snap.procs.iter().filter(|p| p.readable.is_none()).count();
     if !app.show_unreadable && hidden > 0 {
         title.push_str(&format!(" · 조회 불가 {hidden}개 숨김"));
@@ -242,9 +288,12 @@ fn process_table(frame: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
         Constraint::Length(4),
     ];
     let current = app.current(&rows);
-    let table = Table::new(visible.map(|p| process_row(p, current == Some(p.pid))), widths)
-        .header(header)
-        .block(Block::bordered().title(title));
+    let table = Table::new(
+        visible.map(|p| process_row(p, current == Some(p.pid))),
+        widths,
+    )
+    .header(header)
+    .block(Block::bordered().title(title));
     frame.render_widget(table, area);
 }
 
@@ -264,19 +313,27 @@ fn status_line(app: &App) -> Line<'static> {
 
 fn popup(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, width: u16) {
     let height = (lines.len() as u16 + 2).min(area.height);
-    let [row] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(area);
+    let [row] = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .areas(area);
     let [rect] = Layout::horizontal([Constraint::Length(width.min(area.width))])
         .flex(Flex::Center)
         .areas(row);
     frame.render_widget(Clear, rect);
-    frame.render_widget(Paragraph::new(lines).block(Block::bordered().title(title.to_string())), rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(title.to_string())),
+        rect,
+    );
 }
 
 fn confirm_popup(frame: &mut Frame, area: Rect, req: &Request) {
     let spec = req.action.spec();
     let lines = vec![
         Line::from(format!("{}({})", req.target.name, req.target.pid)),
-        Line::from(format!("{}({}) 신호를 보낼까요?", spec.label, spec.signal_name)),
+        Line::from(format!(
+            "{}({}) 신호를 보낼까요?",
+            spec.label, spec.signal_name
+        )),
         Line::styled("y 승인 · 그 밖의 키 취소", DIM),
     ];
     popup(frame, area, " 확인 ", lines, 44);
@@ -285,13 +342,21 @@ fn confirm_popup(frame: &mut Frame, area: Rect, req: &Request) {
 fn help_popup(frame: &mut Frame, area: Rect) {
     let key_style = Style::new().fg(Color::Yellow);
     let entry = |key: String, text: String| {
-        Line::from(vec![Span::styled(format!("{key:<15}"), key_style), Span::raw(text)])
+        Line::from(vec![
+            Span::styled(format!("{key:<15}"), key_style),
+            Span::raw(text),
+        ])
     };
-    let mut lines: Vec<Line> =
-        NAV_HELP.iter().map(|(k, t)| entry(k.to_string(), t.to_string())).collect();
+    let mut lines: Vec<Line> = NAV_HELP
+        .iter()
+        .map(|(k, t)| entry(k.to_string(), t.to_string()))
+        .collect();
     lines.extend(ACTIONS.iter().map(|s| {
         let confirm = if s.confirm { ", 확인 필요" } else { "" };
-        entry(s.key.to_string(), format!("{}({}){confirm}", s.label, s.signal_name))
+        entry(
+            s.key.to_string(),
+            format!("{}({}){confirm}", s.label, s.signal_name),
+        )
     }));
     lines.push(entry("?".to_string(), "도움말".to_string()));
     lines.push(entry("q Ctrl-C".to_string(), "끝내기".to_string()));

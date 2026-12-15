@@ -112,6 +112,13 @@ W0=$W
 H0=$H
 HW0=$HW
 HH0=$HH
+echo "== frontmost app lookup (read-only, whichever app is frontmost right now)"
+if front=$("$BIN" frame 2>&1) && [[ "$front" =~ ^-?[0-9.]+\ -?[0-9.]+\ [0-9.]+\ [0-9.]+$ ]]; then
+  pass "jari frame without --pid reads the frontmost window ($front)"
+else
+  bad "jari frame without --pid reads the frontmost window: $front"
+fi
+
 echo "== halves and quarters repeat 1/2 -> 2/3 -> 1/3 -> 1/2 (display 0)"
 act "left-half 1/2" "$(r "$X" "$Y" "$HW" "$H")" left-half
 act "left-half 2/3" "$(r "$X" "$Y" "$TTW" "$H")" left-half

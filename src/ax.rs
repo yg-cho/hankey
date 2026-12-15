@@ -1,4 +1,5 @@
 use crate::screens::AxRect;
+use objc2_app_kit::NSWorkspace;
 use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement, AXValue, AXValueType,
     kAXTrustedCheckOptionPrompt,
@@ -55,7 +56,6 @@ pub fn prompt_for_trust() {
 #[derive(Debug, PartialEq)]
 pub struct Window(CFRetained<AXUIElement>);
 
-const FOCUSED_APPLICATION: &str = "AXFocusedApplication";
 const FOCUSED_WINDOW: &str = "AXFocusedWindow";
 const MAIN_WINDOW: &str = "AXMainWindow";
 const WINDOWS: &str = "AXWindows";
@@ -100,8 +100,12 @@ fn window_of(app: &AXUIElement) -> Result<Window, AxError> {
 pub fn window(target: Target) -> Result<Window, AxError> {
     let app = match target {
         Target::Frontmost => {
-            let system = unsafe { AXUIElement::new_system_wide() };
-            element(copy(&system, FOCUSED_APPLICATION)?).ok_or(AxError::NoWindow)?
+            // On macOS 27.0 the system-wide AXFocusedApplication can fail with kAXErrorNoValue
+            // or kAXErrorCannotComplete while an app is frontmost; its pid from the workspace works.
+            let front = NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .ok_or(AxError::NoWindow)?;
+            unsafe { AXUIElement::new_application(front.processIdentifier()) }
         }
         Target::Process(pid) => unsafe { AXUIElement::new_application(pid) },
     };

@@ -1,10 +1,7 @@
-//! Last 60 samples of each summary value, for the trend graphs.
-
 use crate::collect::Snapshot;
 
 pub const LEN: usize = 60;
 
-/// Fixed-length ring buffer. Once full, each push drops the oldest sample.
 #[derive(Debug, Clone)]
 pub struct Ring {
     buf: [u64; LEN],
@@ -33,7 +30,6 @@ impl Ring {
         self.len == 0
     }
 
-    /// Samples from oldest to newest.
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = u64> + '_ {
         let start = (self.next + LEN - self.len) % LEN;
         let (head, tail) = if start + self.len <= LEN {
@@ -45,14 +41,10 @@ impl Ring {
     }
 }
 
-/// Trend graph data for the summary panels.
 #[derive(Debug, Clone, Default)]
 pub struct History {
-    /// Whole percent.
     pub cpu: Ring,
-    /// Bytes in use.
     pub mem: Ring,
-    /// Received plus sent, bytes per second.
     pub net: Ring,
 }
 

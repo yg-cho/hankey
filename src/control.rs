@@ -1,5 +1,3 @@
-//! Signal boundary: the last checks before `kill(2)`, then the call itself.
-
 use std::{fmt, io};
 
 use crate::app::Request;
@@ -7,15 +5,10 @@ use crate::collect::kernel_info;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlError {
-    /// PID 0 or 1.
     Protected,
-    /// salpi itself.
     Myself,
-    /// Owned by another user, so there is no start time to check against.
     Unreadable,
-    /// Suspending salpi's own terminal or shell would leave no way to resume it.
     Ancestor,
-    /// The pid now names a different process.
     Changed,
     PermissionDenied,
     Gone,
@@ -37,7 +30,6 @@ impl fmt::Display for ControlError {
     }
 }
 
-/// PID 0, PID 1 and salpi itself are never signalled.
 pub fn check_pid(pid: u32, self_pid: u32) -> Result<(), ControlError> {
     if pid <= 1 {
         Err(ControlError::Protected)
@@ -48,7 +40,6 @@ pub fn check_pid(pid: u32, self_pid: u32) -> Result<(), ControlError> {
     }
 }
 
-/// Sends the request's signal if the pid still names the process the user chose.
 pub fn apply(req: &Request) -> Result<(), ControlError> {
     let pid = req.target.pid;
     check_pid(pid, std::process::id())?;
@@ -59,7 +50,6 @@ pub fn apply(req: &Request) -> Result<(), ControlError> {
     if current.start_time != req.target.start_time {
         return Err(ControlError::Changed);
     }
-    // SAFETY: kill(2) has no memory-safety preconditions.
     if unsafe { libc::kill(raw, req.action.spec().signal) } == 0 {
         Ok(())
     } else {

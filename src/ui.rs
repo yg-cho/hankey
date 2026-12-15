@@ -1,5 +1,3 @@
-//! Screen drawing. Reads `App`, `Snapshot` and `History`; changes nothing.
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -13,13 +11,9 @@ use crate::history::{History, Ring};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 8;
-/// From this width the four panels sit in one row, below it in a 2 x 2 grid.
 const WIDE: u16 = 100;
-/// Border, three text lines, two graph rows.
 const PANEL_HEIGHT: u16 = 7;
-/// Border plus the header row.
 const TABLE_CHROME: u16 = 3;
-/// Fewer free rows than this hides the table (mini mode).
 const MIN_TABLE_ROWS: u16 = 5;
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
@@ -64,7 +58,6 @@ fn layout(area: Rect) -> Option<Areas> {
     Some(Areas { panels, table, status })
 }
 
-/// Process rows that fit on a screen of this size; 0 in mini mode.
 pub fn table_rows(width: u16, height: u16) -> usize {
     layout(Rect::new(0, 0, width, height))
         .and_then(|a| a.table)
@@ -94,7 +87,6 @@ pub fn draw(frame: &mut Frame, app: &App, snap: &Snapshot, hist: &History) {
     }
 }
 
-/// Bordered panel: text lines first, then the graph in whatever height is left.
 fn panel(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, graph: Option<Sparkline>) {
     let block = Block::bordered().title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)));
     let inner = block.inner(area);
@@ -108,7 +100,6 @@ fn panel(frame: &mut Frame, area: Rect, title: &str, lines: Vec<Line>, graph: Op
     }
 }
 
-/// Newest sample at the right edge.
 fn trend(ring: &Ring, max: Option<u64>, color: Color) -> Sparkline<'static> {
     let graph = Sparkline::default()
         .data(ring.iter().rev())

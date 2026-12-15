@@ -1,5 +1,3 @@
-//! salpi: macOS resource monitor in the terminal.
-
 pub mod app;
 pub mod collect;
 pub mod control;

@@ -25,7 +25,6 @@ fn unreadable(pid: u32, name: &str) -> Proc {
     Proc { pid, name: name.to_string(), detail: None }
 }
 
-/// launchd ← Terminal ← zsh ← salpi, plus a few unrelated processes.
 fn snapshot() -> Snapshot {
     Snapshot {
         procs: vec![

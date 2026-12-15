@@ -1,6 +1,3 @@
-//! System boundary. `Sampler` owns the sysinfo handles and the previous counters,
-//! and writes plain `Snapshot` data that the rest of the program reads.
-
 use std::collections::HashMap;
 use std::ffi::{CStr, c_void};
 use std::time::{Duration, Instant};
@@ -62,14 +59,12 @@ pub struct Disk {
     pub available: u64,
 }
 
-/// Bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IoRate {
     pub read: u64,
     pub write: u64,
 }
 
-/// Bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NetRate {
     pub rx: u64,
@@ -80,7 +75,6 @@ pub struct NetRate {
 pub struct Proc {
     pub pid: u32,
     pub name: String,
-    /// `None`: owned by another user, so only the name is readable.
     pub detail: Option<ProcDetail>,
 }
 
@@ -90,14 +84,11 @@ pub struct ProcDetail {
     pub user: String,
     /// Percent of one core, so it can exceed 100.
     pub cpu: f32,
-    /// Physical footprint in bytes.
     pub mem: u64,
     pub state: RunState,
-    /// Seconds since the epoch, as the kernel records it.
     pub start_time: u64,
 }
 
-/// Kernel process status (`p_stat`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunState {
     Idle,
@@ -121,12 +112,10 @@ impl RunState {
     }
 }
 
-/// `/` and external `/Volumes/*`. `/System/Volumes/*` repeats the `/` container.
 pub fn is_shown_disk(mount: &str) -> bool {
     mount == "/" || mount.starts_with("/Volumes/")
 }
 
-/// `en*` only. `lo*`, `utun*` and the rest carry traffic already counted on `en*`.
 pub fn is_counted_interface(name: &str) -> bool {
     name.starts_with("en")
 }
@@ -161,8 +150,6 @@ impl Sampler {
         })
     }
 
-    /// Summary values and disk byte counters on every call, the process list on
-    /// every second call, the volume list and space on every tenth.
     pub fn sample(&mut self, snap: &mut Snapshot) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last);
@@ -231,7 +218,6 @@ impl Sampler {
         self.tick += 1;
     }
 
-    /// Re-reads the process list now, outside the regular cadence.
     pub fn refresh_processes(&mut self, snap: &mut Snapshot) {
         let kind = ProcessRefreshKind::nothing().with_cpu();
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
@@ -260,12 +246,10 @@ pub(crate) struct KernelInfo {
     pub start_time: u64,
 }
 
-/// Reads one process's kernel record. `Err` holds the errno.
 pub(crate) fn kernel_info(pid: u32) -> Result<KernelInfo, i32> {
     let pid = i32::try_from(pid).map_err(|_| libc::ESRCH)?;
     let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
     let size = mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    // SAFETY: `info` is a writable buffer of exactly `size` bytes.
     let n = unsafe {
         libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut c_void, size)
     };
@@ -276,7 +260,6 @@ pub(crate) fn kernel_info(pid: u32) -> Result<KernelInfo, i32> {
     }
 }
 
-/// The kernel's physical footprint, the memory figure Activity Monitor and `top` show.
 fn phys_footprint(pid: u32) -> Option<u64> {
     let pid = i32::try_from(pid).ok()?;
     let mut info: libc::rusage_info_v0 = unsafe { mem::zeroed() };
@@ -290,7 +273,6 @@ fn phys_footprint(pid: u32) -> Option<u64> {
 fn memory_pressure() -> Pressure {
     let mut level: libc::c_int = 0;
     let mut size = mem::size_of::<libc::c_int>();
-    // SAFETY: `level` is a writable c_int and `size` holds its length.
     let rc = unsafe {
         libc::sysctlbyname(
             c"kern.memorystatus_vm_pressure_level".as_ptr(),
@@ -311,7 +293,6 @@ fn lookup_user(uid: u32) -> Option<String> {
     let mut pwd: libc::passwd = unsafe { mem::zeroed() };
     let mut buf = [0 as libc::c_char; 4096];
     let mut found = ptr::null_mut();
-    // SAFETY: every pointer refers to a live local of the advertised size.
     let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut found) };
     if rc != 0 || found.is_null() {
         return None;

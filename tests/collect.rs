@@ -125,8 +125,6 @@ fn sample_fills_summary_values() {
     assert!(snap.disks.iter().all(|d| !d.mount.starts_with("/System/Volumes")));
 }
 
-/// Write rate moves on every sample, including those that skip the volume list,
-/// and is a rate since the last sample, never the counter's lifetime total.
 #[test]
 fn disk_write_rate_updates_on_every_sample() {
     let mut sampler = Sampler::new().expect("sampler");

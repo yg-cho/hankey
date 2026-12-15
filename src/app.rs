@@ -1,11 +1,8 @@
-//! Pure application logic: no input or output happens here.
-
 use std::cmp::Ordering;
 
 use crate::collect::{Proc, Snapshot};
 use crate::control::{self, ControlError};
 
-/// A signal the user can send to the selected process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Terminate,
@@ -24,8 +21,6 @@ pub struct ActionSpec {
     pub confirm: bool,
 }
 
-/// The one table that key handling, help, the confirm window and `control` read.
-/// Row `i` describes the `Action` whose discriminant is `i`.
 pub const ACTIONS: [ActionSpec; 4] = [
     ActionSpec {
         action: Action::Terminate,
@@ -75,7 +70,6 @@ impl Action {
     }
 }
 
-/// The process as it was when the key was pressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub pid: u32,
@@ -89,7 +83,6 @@ pub struct Request {
     pub action: Action,
 }
 
-/// Keyboard input, already translated from the terminal library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Char(char),
@@ -152,19 +145,12 @@ pub struct App {
     pub mode: Mode,
     pub filter: String,
     pub sort: SortKey,
-    /// Flips the sort key's natural direction (usage biggest first, ids smallest first).
     pub reverse: bool,
     pub show_unreadable: bool,
-    /// The pid the user moved to, followed across refreshes and re-sorts.
-    /// `None` until the first move: the top row is current.
     pub selected: Option<u32>,
-    /// First visible table row.
     pub scroll: usize,
-    /// Visible table rows. The caller sets it from the screen size.
     pub page: usize,
-    /// Last control result, shown until the next key.
     pub status: Option<String>,
-    /// Row of `selected` at the last sync: where the selection lands if that process goes away.
     row: usize,
     self_pid: u32,
 }
@@ -190,13 +176,10 @@ impl App {
         matches!(self.sort, SortKey::Cpu | SortKey::Mem) != self.reverse
     }
 
-    /// The selected pid, or the top row's while nothing is selected.
     pub fn current(&self, rows: &[&Proc]) -> Option<u32> {
         self.selected.or_else(|| rows.first().map(|p| p.pid))
     }
 
-    /// Re-points the selection after the rows changed: same pid if still listed,
-    /// otherwise the process now at the same row. Keeps the selection on screen.
     pub fn sync(&mut self, snap: &Snapshot) {
         let rows = rows(self, snap);
         let Some(last) = rows.len().checked_sub(1) else {
@@ -247,7 +230,6 @@ pub fn update(app: &mut App, key: Key, snap: &Snapshot) -> Option<Effect> {
     effect
 }
 
-/// Filtered and sorted process rows. Unreadable processes always sort last.
 pub fn rows<'a>(app: &App, snap: &'a Snapshot) -> Vec<&'a Proc> {
     let needle = app.filter.to_lowercase();
     let mut rows: Vec<&Proc> = snap
@@ -337,8 +319,6 @@ fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
     app.selected = Some(rows[row].pid);
 }
 
-/// Before the first move the top row changes with every refresh, so the key
-/// pins it and always asks, whatever the action's `confirm` flag says.
 fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> {
     let unmoved = app.selected.is_none();
     let pid = app.current(&rows(app, snap))?;
@@ -361,8 +341,6 @@ fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> 
     }
 }
 
-/// Refusals decided at key time. `control::apply` repeats the pid rule and adds
-/// the start-time check right before sending.
 fn target_for(self_pid: u32, proc: &Proc, action: Action, snap: &Snapshot) -> Result<Target, ControlError> {
     control::check_pid(proc.pid, self_pid)?;
     let detail = proc.detail.as_ref().ok_or(ControlError::Unreadable)?;
@@ -377,7 +355,6 @@ fn is_ancestor(snap: &Snapshot, self_pid: u32, pid: u32) -> bool {
         snap.procs.iter().find(|p| p.pid == child).and_then(|p| p.detail.as_ref()?.parent)
     };
     let mut current = parent_of(self_pid);
-    // The step bound stops a parent cycle in bad data.
     for _ in 0..snap.procs.len() {
         match current {
             Some(p) if p == pid => return true,

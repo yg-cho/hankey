@@ -1,5 +1,3 @@
-//! Signals go only to `sleep` children that each test spawns itself.
-
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command};
 use std::thread::sleep;
@@ -9,7 +7,6 @@ use salpi::app::{Action, Request, Target};
 use salpi::collect::{RunState, Sampler, Snapshot};
 use salpi::control::{ControlError, apply, check_pid};
 
-/// Kills and reaps the child even when an assertion fails first.
 struct SleepChild(Child);
 
 impl SleepChild {

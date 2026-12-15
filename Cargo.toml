@@ -1,0 +1,13 @@
+[package]
+name = "jari"
+version = "0.1.0"
+edition = "2024"
+description = "단축키 창 배치 도구 (Spectacle 대체)"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -3,14 +3,21 @@ use std::path::PathBuf;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSFont, NSFontWeightRegular, NSMenu,
-    NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
-use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, ns_string};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSControlStateValueOff,
+    NSControlStateValueOn, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSForegroundColorAttributeName, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
+};
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSMutableAttributedString, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer, NSUserDefaults, ns_string,
+};
 use salpi::app::{Request, result_text};
-use salpi::bar::{self, ActionItem, Frozen, MenuState, Row};
+use salpi::bar::{self, ActionItem, Frozen, Level, MenuState, Row, Segment, TitleStyle};
 use salpi::collect::{Cadence, Sampler, Snapshot};
 use salpi::control;
 
@@ -21,13 +28,15 @@ pub const CADENCE: Cadence = Cadence {
 const CLOSED_TICK_SECS: f64 = 3.0;
 const OPEN_TICK_SECS: f64 = 1.0;
 const FULL_SAMPLE_EVERY_CLOSED_TICKS: u32 = 10;
+pub const DEFAULTS: &str = "local.salpi-bar";
 
 struct State {
     sampler: Sampler,
     snap: Snapshot,
     menu: MenuState,
     closed_ticks: u32,
-    title: String,
+    style: TitleStyle,
+    title: Vec<Segment>,
     last_result: Option<String>,
     items: Vec<Retained<NSMenuItem>>,
     timer: Option<Retained<NSTimer>>,
@@ -37,6 +46,7 @@ struct Ivars {
     status: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     detail: Option<PathBuf>,
+    defaults: Option<Retained<NSUserDefaults>>,
     state: RefCell<State>,
 }
 
@@ -98,6 +108,22 @@ define_class!(
             self.ivars().state.borrow_mut().last_result = Some(result_text(&request, result));
         }
 
+        #[unsafe(method(chooseStyle:))]
+        fn choose_style(&self, sender: &NSMenuItem) {
+            let Some(&style) = usize::try_from(sender.tag())
+                .ok()
+                .and_then(|i| TitleStyle::ALL.get(i))
+            else {
+                return;
+            };
+            if let Some(defaults) = &self.ivars().defaults {
+                unsafe { defaults.setObject_forKey(Some(&NSString::from_str(style.key())), style_key()) };
+            }
+            let mut st = self.ivars().state.borrow_mut();
+            st.style = style;
+            self.show_title(&mut st);
+        }
+
         #[unsafe(method(openDetail:))]
         fn open_detail(&self, _sender: &AnyObject) {
             if let Some(path) = &self.ivars().detail {
@@ -127,7 +153,7 @@ define_class!(
                     st.last_result.as_deref(),
                     self.detail_available(),
                 );
-                st.items = self.rebuild_menu(&rows);
+                st.items = self.rebuild_menu(&rows, st.style);
                 st.menu = MenuState::Open(frozen);
                 self.show_title(st);
             }
@@ -159,13 +185,20 @@ impl Controller {
     }
 
     fn show_title(&self, st: &mut State) {
-        let title = bar::title(&st.snap);
-        if title != st.title {
-            if let Some(button) = self.ivars().status.button(self.mtm()) {
-                button.setTitle(&NSString::from_str(&title));
-            }
-            st.title = title;
+        let title = bar::title(&st.snap, st.style);
+        if title == st.title {
+            return;
         }
+        if let Some(button) = self.ivars().status.button(self.mtm()) {
+            // A plain title keeps the menu bar's own text color; attributed runs need one.
+            if title.iter().all(|s| s.level.is_none()) {
+                let text: String = title.iter().map(|s| s.text.as_str()).collect();
+                button.setTitle(&NSString::from_str(&text));
+            } else {
+                button.setAttributedTitle(&colored(&title, button.font().as_deref()));
+            }
+        }
+        st.title = title;
     }
 
     fn restart_timer(&self, secs: f64) {
@@ -189,7 +222,7 @@ impl Controller {
         st.timer = Some(timer);
     }
 
-    fn rebuild_menu(&self, rows: &[Row]) -> Vec<Retained<NSMenuItem>> {
+    fn rebuild_menu(&self, rows: &[Row], style: TitleStyle) -> Vec<Retained<NSMenuItem>> {
         let mtm = self.mtm();
         let menu = &self.ivars().menu;
         menu.removeAllItems();
@@ -209,6 +242,11 @@ impl Controller {
                         item.setSubmenu(Some(&self.actions_menu(actions)));
                         item
                     }
+                    Row::StyleMenu => {
+                        let item = self.item(bar::STYLE_MENU, None);
+                        item.setSubmenu(Some(&self.style_menu(style)));
+                        item
+                    }
                     Row::OpenDetail => self.item(bar::OPEN_DETAIL, Some(sel!(openDetail:))),
                     Row::Quit => self.item(bar::QUIT, Some(sel!(quit:))),
                     Row::Separator => NSMenuItem::separatorItem(mtm),
@@ -217,6 +255,21 @@ impl Controller {
                 item
             })
             .collect()
+    }
+
+    fn style_menu(&self, current: TitleStyle) -> Retained<NSMenu> {
+        let menu = plain_menu(self.mtm());
+        for (tag, style) in TitleStyle::ALL.into_iter().enumerate() {
+            let item = self.item(style.label(), Some(sel!(chooseStyle:)));
+            item.setTag(tag as isize);
+            item.setState(if style == current {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+            menu.addItem(&item);
+        }
+        menu
     }
 
     fn actions_menu(&self, actions: &[ActionItem]) -> Retained<NSMenu> {
@@ -275,13 +328,56 @@ fn set_title_if_changed(item: &NSMenuItem, title: &str) {
     }
 }
 
+fn style_key() -> &'static NSString {
+    ns_string!("titleStyle")
+}
+
+/// System colors resolve against the menu bar's light or dark appearance when drawn.
+fn color(level: Option<Level>) -> Retained<NSColor> {
+    match level {
+        Some(Level::Normal) => NSColor::systemGreenColor(),
+        Some(Level::Elevated) => NSColor::systemOrangeColor(),
+        Some(Level::High) => NSColor::systemRedColor(),
+        None => NSColor::labelColor(),
+    }
+}
+
+fn colored(segments: &[Segment], font: Option<&NSFont>) -> Retained<NSMutableAttributedString> {
+    let out = NSMutableAttributedString::new();
+    for segment in segments {
+        let color = color(segment.level);
+        let mut keys = vec![unsafe { NSForegroundColorAttributeName }];
+        let mut values: Vec<&AnyObject> = vec![&color];
+        // An attributed title ignores the button's font, so each run carries it.
+        if let Some(font) = font {
+            keys.push(unsafe { NSFontAttributeName });
+            values.push(font);
+        }
+        let attrs = NSDictionary::from_slices(&keys, &values);
+        let run = unsafe {
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(&segment.text),
+                Some(&attrs),
+            )
+        };
+        out.appendAttributedString(&run);
+    }
+    out
+}
+
 fn plain_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
     menu
 }
 
-pub fn run(mtm: MainThreadMarker, mut sampler: Sampler, detail: Option<PathBuf>) {
+pub fn run(
+    mtm: MainThreadMarker,
+    mut sampler: Sampler,
+    detail: Option<PathBuf>,
+    fixed_style: Option<TitleStyle>,
+) {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
@@ -298,6 +394,19 @@ pub fn run(mtm: MainThreadMarker, mut sampler: Sampler, detail: Option<PathBuf>)
     unsafe { menu.setFont(Some(&font)) };
     status.setMenu(Some(&menu));
 
+    let defaults = match fixed_style {
+        Some(_) => None,
+        None => {
+            NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(ns_string!(DEFAULTS)))
+        }
+    };
+    let style = fixed_style
+        .or_else(|| {
+            let saved = defaults.as_ref()?.stringForKey(style_key())?;
+            TitleStyle::from_key(&saved.to_string())
+        })
+        .unwrap_or(TitleStyle::Bars);
+
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
     let controller: Retained<Controller> = {
@@ -305,12 +414,14 @@ pub fn run(mtm: MainThreadMarker, mut sampler: Sampler, detail: Option<PathBuf>)
             status,
             menu,
             detail,
+            defaults,
             state: RefCell::new(State {
                 sampler,
                 snap,
                 menu: MenuState::Closed,
                 closed_ticks: 0,
-                title: String::new(),
+                style,
+                title: Vec::new(),
                 last_result: None,
                 items: Vec::new(),
                 timer: None,

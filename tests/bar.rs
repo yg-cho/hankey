@@ -1,5 +1,7 @@
 use salpi::app::{Action, Request, Target};
-use salpi::bar::{CPU_TOP, Frozen, GONE, MEM_TOP, Row, STOPPED, gauge, rows, title};
+use salpi::bar::{
+    CPU_TOP, Frozen, GONE, Level, MEM_TOP, Row, STOPPED, Segment, TitleStyle, gauge, rows, title,
+};
 use salpi::collect::{Cpu, Disk, Mem, NetRate, Pressure, Proc, ProcDetail, RunState, Snapshot};
 
 const GB: u64 = 1 << 30;
@@ -105,30 +107,157 @@ fn pids(list: &[(Target, String)]) -> Vec<u32> {
     list.iter().map(|(t, _)| t.pid).collect()
 }
 
-#[test]
-fn title_shows_rounded_cpu_and_memory_percent() {
-    let snap = snapshot(23.4, 13 * GB, Pressure::Normal, vec![]);
-    assert_eq!(title(&snap), "CPU 23%  MEM 81%");
+fn text(segments: &[Segment]) -> String {
+    segments.iter().map(|s| s.text.as_str()).collect()
+}
+
+fn levels(segments: &[Segment]) -> Vec<Option<Level>> {
+    segments.iter().map(|s| s.level).collect()
 }
 
 #[test]
-fn title_keeps_two_digit_width_for_one_digit_values() {
+fn text_title_shows_rounded_cpu_and_memory_percent_in_menu_bar_color() {
+    let t = title(
+        &snapshot(23.4, 13 * GB, Pressure::Normal, vec![]),
+        TitleStyle::Text,
+    );
+    assert_eq!(text(&t), "CPU 23%  MEM 81%");
+    assert!(levels(&t).iter().all(Option::is_none), "{t:?}");
+}
+
+#[test]
+fn text_title_keeps_two_digit_width_for_one_digit_values() {
     let snap = snapshot(4.6, 16 * GB, Pressure::Normal, vec![]);
-    assert_eq!(title(&snap), "CPU \u{2007}5%  MEM 100%");
+    assert_eq!(
+        text(&title(&snap, TitleStyle::Text)),
+        "CPU \u{2007}5%  MEM 100%"
+    );
 }
 
 #[test]
-fn title_warns_under_memory_pressure() {
+fn text_title_warns_under_memory_pressure() {
     for (pressure, warned) in [
         (Pressure::Normal, false),
         (Pressure::Warn, true),
         (Pressure::Critical, true),
         (Pressure::Unknown, false),
     ] {
-        let t = title(&snapshot(23.4, 13 * GB, pressure, vec![]));
+        let t = text(&title(
+            &snapshot(23.4, 13 * GB, pressure, vec![]),
+            TitleStyle::Text,
+        ));
         assert_eq!(t.starts_with('!'), warned, "{pressure:?}: {t}");
         assert!(t.ends_with("CPU 23%  MEM 81%"), "{t}");
     }
+}
+
+#[test]
+fn numbers_title_shows_cpu_then_memory_each_in_its_level() {
+    let t = title(
+        &snapshot(23.4, 13 * GB, Pressure::Warn, vec![]),
+        TitleStyle::Numbers,
+    );
+    assert_eq!(text(&t), "23 81");
+    assert_eq!(
+        levels(&t),
+        [Some(Level::Normal), None, Some(Level::Elevated)]
+    );
+
+    let t = title(
+        &snapshot(4.6, 16 * GB, Pressure::Normal, vec![]),
+        TitleStyle::Numbers,
+    );
+    assert_eq!(text(&t), "\u{2007}5 100");
+}
+
+#[test]
+fn bars_title_shows_cpu_then_memory_blocks_each_in_its_level() {
+    let t = title(
+        &snapshot(23.4, 13 * GB, Pressure::Normal, vec![]),
+        TitleStyle::Bars,
+    );
+    assert_eq!(text(&t), "▂\u{2009}▇");
+    assert_eq!(levels(&t), [Some(Level::Normal), None, Some(Level::Normal)]);
+
+    let t = title(
+        &snapshot(0.0, 0, Pressure::Normal, vec![]),
+        TitleStyle::Bars,
+    );
+    assert_eq!(text(&t), "▁\u{2009}▁");
+    let t = title(
+        &snapshot(100.0, 16 * GB, Pressure::Normal, vec![]),
+        TitleStyle::Bars,
+    );
+    assert_eq!(text(&t), "█\u{2009}█");
+}
+
+#[test]
+fn bar_block_steps_up_every_eighth_of_usage() {
+    for (cpu, block) in [
+        (0.0, '▁'),
+        (12.0, '▁'),
+        (13.0, '▂'),
+        (24.0, '▂'),
+        (25.0, '▃'),
+        (37.0, '▃'),
+        (38.0, '▄'),
+        (50.0, '▅'),
+        (63.0, '▆'),
+        (75.0, '▇'),
+        (87.0, '▇'),
+        (88.0, '█'),
+        (100.0, '█'),
+        (130.0, '█'),
+    ] {
+        let t = title(
+            &snapshot(cpu, 0, Pressure::Normal, vec![]),
+            TitleStyle::Bars,
+        );
+        assert_eq!(t[0].text, block.to_string(), "cpu {cpu}");
+    }
+}
+
+#[test]
+fn cpu_level_is_normal_below_50_elevated_below_80_high_from_80() {
+    for (cpu, level) in [
+        (0.0, Level::Normal),
+        (49.0, Level::Normal),
+        (49.6, Level::Elevated),
+        (50.0, Level::Elevated),
+        (79.0, Level::Elevated),
+        (80.0, Level::High),
+        (100.0, Level::High),
+    ] {
+        for style in [TitleStyle::Bars, TitleStyle::Numbers] {
+            let t = title(&snapshot(cpu, 0, Pressure::Normal, vec![]), style);
+            assert_eq!(t[0].level, Some(level), "cpu {cpu} {style:?}");
+        }
+    }
+}
+
+#[test]
+fn memory_level_follows_pressure_not_usage() {
+    for (used, pressure, level) in [
+        (15 * GB, Pressure::Normal, Some(Level::Normal)),
+        (2 * GB, Pressure::Warn, Some(Level::Elevated)),
+        (2 * GB, Pressure::Critical, Some(Level::High)),
+        (15 * GB, Pressure::Unknown, None),
+    ] {
+        for style in [TitleStyle::Bars, TitleStyle::Numbers] {
+            let t = title(&snapshot(10.0, used, pressure, vec![]), style);
+            assert_eq!(t[2].level, level, "{pressure:?} {style:?}");
+        }
+    }
+}
+
+#[test]
+fn style_keys_round_trip_and_reject_unknown_names() {
+    for style in TitleStyle::ALL {
+        assert_eq!(TitleStyle::from_key(style.key()), Some(style));
+    }
+    assert_eq!(TitleStyle::from_key("bars"), Some(TitleStyle::Bars));
+    assert_eq!(TitleStyle::from_key("Bars"), None);
+    assert_eq!(TitleStyle::from_key(""), None);
 }
 
 #[test]
@@ -189,6 +318,7 @@ fn rows_lay_out_summary_sections_and_tail_in_order() {
         [
             Row::LastResult("최근 동작: yes(16) 일시 정지 완료".to_string()),
             Row::Separator,
+            Row::StyleMenu,
             Row::OpenDetail,
             Row::Quit,
         ]
@@ -213,7 +343,7 @@ fn optional_rows_are_hidden_when_empty() {
     assert!(!rows.contains(&Row::Section(STOPPED)));
     assert!(!rows.iter().any(|r| matches!(r, Row::LastResult(_))));
     assert!(!rows.contains(&Row::OpenDetail));
-    assert_eq!(rows.last(), Some(&Row::Quit));
+    assert_eq!(rows[rows.len() - 2..], [Row::StyleMenu, Row::Quit]);
 }
 
 #[test]

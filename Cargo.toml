@@ -10,7 +10,10 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSApplication",
+    "NSAttributedString",
     "NSButton",
+    "NSCell",
+    "NSColor",
     "NSControl",
     "NSFont",
     "NSFontDescriptor",
@@ -26,11 +29,14 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
+    "NSAttributedString",
     "NSDate",
+    "NSDictionary",
     "NSObject",
     "NSRunLoop",
     "NSString",
     "NSTimer",
+    "NSUserDefaults",
 ] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }

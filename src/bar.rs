@@ -10,6 +10,7 @@ const FIGURE_SPACE: char = '\u{2007}';
 pub const CPU_TOP: &str = "CPU 상위";
 pub const MEM_TOP: &str = "메모리 상위";
 pub const STOPPED: &str = "일시 정지됨";
+pub const STYLE_MENU: &str = "메뉴바 표시";
 pub const OPEN_DETAIL: &str = "터미널에서 자세히 보기";
 pub const QUIT: &str = "종료";
 pub const GONE: &str = "종료됨";
@@ -85,21 +86,121 @@ pub enum Row {
         actions: Vec<ActionItem>,
     },
     LastResult(String),
+    StyleMenu,
     OpenDetail,
     Quit,
     Separator,
 }
 
-pub fn title(snap: &Snapshot) -> String {
-    let alert = match snap.mem.pressure {
-        Pressure::Warn | Pressure::Critical => "!",
-        Pressure::Normal | Pressure::Unknown => "",
-    };
-    format!(
-        "{alert}CPU {}%  MEM {}%",
-        two_digit_width(cpu_percent(snap)),
-        two_digit_width(percent(snap.mem.used, snap.mem.total))
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleStyle {
+    Bars,
+    Numbers,
+    Text,
+}
+
+impl TitleStyle {
+    pub const ALL: [TitleStyle; 3] = [Self::Bars, Self::Numbers, Self::Text];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Bars => "bars",
+            Self::Numbers => "numbers",
+            Self::Text => "text",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bars => "막대",
+            Self::Numbers => "숫자",
+            Self::Text => "글자",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == key)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Normal,
+    Elevated,
+    High,
+}
+
+impl Level {
+    fn of_cpu(percent: u64) -> Self {
+        match percent {
+            0..50 => Self::Normal,
+            50..80 => Self::Elevated,
+            _ => Self::High,
+        }
+    }
+
+    fn of_pressure(pressure: Pressure) -> Option<Self> {
+        match pressure {
+            Pressure::Normal => Some(Self::Normal),
+            Pressure::Warn => Some(Self::Elevated),
+            Pressure::Critical => Some(Self::High),
+            Pressure::Unknown => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub text: String,
+    pub level: Option<Level>,
+}
+
+impl Segment {
+    fn new(text: impl Into<String>, level: Option<Level>) -> Self {
+        Self {
+            text: text.into(),
+            level,
+        }
+    }
+}
+
+const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+const THIN_SPACE: &str = "\u{2009}";
+
+pub fn title(snap: &Snapshot, style: TitleStyle) -> Vec<Segment> {
+    let cpu = cpu_percent(snap);
+    let mem = percent(snap.mem.used, snap.mem.total);
+    let cpu_level = Some(Level::of_cpu(cpu));
+    let mem_level = Level::of_pressure(snap.mem.pressure);
+    match style {
+        TitleStyle::Bars => vec![
+            Segment::new(block(cpu), cpu_level),
+            Segment::new(THIN_SPACE, None),
+            Segment::new(block(mem), mem_level),
+        ],
+        TitleStyle::Numbers => vec![
+            Segment::new(two_digit_width(cpu), cpu_level),
+            Segment::new(" ", None),
+            Segment::new(two_digit_width(mem), mem_level),
+        ],
+        TitleStyle::Text => {
+            let alert = match snap.mem.pressure {
+                Pressure::Warn | Pressure::Critical => "!",
+                Pressure::Normal | Pressure::Unknown => "",
+            };
+            let text = format!(
+                "{alert}CPU {}%  MEM {}%",
+                two_digit_width(cpu),
+                two_digit_width(mem)
+            );
+            vec![Segment::new(text, None)]
+        }
+    }
+}
+
+fn block(percent: u64) -> String {
+    let step = (percent.min(100) as usize * BLOCKS.len() / 100).min(BLOCKS.len() - 1);
+    BLOCKS[step].to_string()
 }
 
 fn cpu_percent(snap: &Snapshot) -> u64 {
@@ -157,6 +258,7 @@ pub fn rows(
         rows.push(Row::LastResult(format!("최근 동작: {text}")));
     }
     rows.push(Row::Separator);
+    rows.push(Row::StyleMenu);
     if detail_available {
         rows.push(Row::OpenDetail);
     }

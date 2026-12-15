@@ -110,4 +110,12 @@ scripts/verify-real.sh target/release/jari
 
 ## 설치 · 전환
 
-- 미진행: 손쉬운 사용 권한 허용, 서명, 로그인 시 자동 실행, Spectacle 종료(spec 7장, 사용자 승인 후)
+- 설치: `cargo build --release` 후 `scripts/install.sh`
+  * 실행 파일: `~/.local/bin/jari`, 키체인의 코드 서명 인증서로 서명(식별자 `local.jari`)
+  * 로그인 시 자동 실행: `~/Library/LaunchAgents/local.jari.plist`, 비정상 종료 시에만 재시작
+  * 로그: `~/Library/Logs/jari.log` (시작 상태, 단축키마다 한 줄)
+  * 다시 실행하면 새 빌드로 교체. 서명 식별자와 인증서가 같으면 손쉬운 사용 권한 유지(추정, 재설치 후 미확인)
+- 첫 실행: macOS 권한 요청 창에서 시스템 설정을 열어 손쉬운 사용 목록의 `jari` 허용
+- 전환: Spectacle 종료, 로그인 항목에서 Spectacle 제거(같이 실행하면 창이 두 번 이동)
+- 중지: `launchctl bootout gui/$(id -u)/local.jari`
+- 제거: 중지 후 `~/Library/LaunchAgents/local.jari.plist` · `~/.local/bin/jari` 삭제, 시스템 설정의 손쉬운 사용 목록에서 `jari` 제거

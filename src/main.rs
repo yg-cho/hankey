@@ -24,6 +24,7 @@ usage:
 
 actions:";
 
+const PERMISSION_PRESENT: &str = "손쉬운 사용 권한 있음";
 const PERMISSION_HELP: &str = "손쉬운 사용 권한 없음: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 jari(또는 jari 를 실행한 터미널) 허용 필요";
 
 const EXIT_FAILURE: u8 = 1;
@@ -120,6 +121,7 @@ fn usage() -> String {
 
 #[derive(Debug)]
 enum MoveError {
+    NoPermission,
     Ax(AxError),
     FullScreen,
     NoDisplays,
@@ -136,6 +138,7 @@ impl From<AxError> for MoveError {
 impl fmt::Display for MoveError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            MoveError::NoPermission => write!(f, "손쉬운 사용 권한 없음"),
             MoveError::Ax(e) => e.fmt(f),
             MoveError::FullScreen => write!(f, "전체 화면 모드 창은 옮기지 않음"),
             MoveError::NoDisplays => write!(f, "디스플레이 없음"),
@@ -215,6 +218,23 @@ impl Mover {
     }
 }
 
+fn press(
+    trusted: bool,
+    name: &str,
+    perform: impl FnOnce() -> Result<Outcome, MoveError>,
+) -> String {
+    let result = if trusted {
+        perform()
+    } else {
+        Err(MoveError::NoPermission)
+    };
+    match result {
+        Ok(Outcome::Moved(r)) => format!("{name} {}", show(r)),
+        Ok(Outcome::AlreadyThere) => format!("{name} 그대로"),
+        Err(e) => format!("{name} 실패: {e}"),
+    }
+}
+
 fn without_negative_zero(v: f64) -> f64 {
     v + 0.0
 }
@@ -276,14 +296,12 @@ fn listen(target: Target, choice: ConfigChoice) -> Result<(), ExitCode> {
             shortcut.spec.config_name, shortcut.binding
         ),
         Event::Registered(count) => println!("단축키 {count}개 등록, 대기 중 ({origin})"),
-        Event::Pressed(shortcut) => {
-            let name = shortcut.spec.config_name;
-            match mover.perform(shortcut.spec.action) {
-                Ok(Outcome::Moved(r)) => println!("{name} {}", show(r)),
-                Ok(Outcome::AlreadyThere) => println!("{name} 그대로"),
-                Err(e) => println!("{name} 실패: {e}"),
-            }
-        }
+        Event::Pressed(shortcut) => println!(
+            "{}",
+            press(ax::is_trusted(), shortcut.spec.config_name, || {
+                mover.perform(shortcut.spec.action)
+            })
+        ),
     };
     hotkeys::listen(mtm, &shortcuts, &mut on_event).map_err(fail)
 }
@@ -294,7 +312,7 @@ fn run(command: Command) -> Result<(), ExitCode> {
         Command::Version => println!("jari {}", env!("CARGO_PKG_VERSION")),
         Command::Check => {
             require_permission()?;
-            println!("손쉬운 사용 권한 있음");
+            println!("{PERMISSION_PRESENT}");
         }
         Command::Screens => {
             for (i, d) in screens::displays(main_thread()).iter().enumerate() {
@@ -318,7 +336,12 @@ fn run(command: Command) -> Result<(), ExitCode> {
             }
         }
         Command::Run { target, config } => {
-            require_permission()?;
+            if ax::is_trusted() {
+                eprintln!("{PERMISSION_PRESENT}");
+            } else {
+                ax::prompt_for_trust();
+                eprintln!("{PERMISSION_HELP}");
+            }
             listen(target, config)?;
         }
     }
@@ -336,5 +359,28 @@ fn main() -> ExitCode {
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(code) => code,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn press_without_permission_leaves_the_window_alone() {
+        let line = press(false, "MoveToLeftHalf", || panic!("window touched"));
+        assert_eq!(line, "MoveToLeftHalf 실패: 손쉬운 사용 권한 없음");
+    }
+
+    #[test]
+    fn press_with_permission_moves_the_window() {
+        let moved = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 855.0,
+            h: 1074.0,
+        };
+        let line = press(true, "MoveToLeftHalf", || Ok(Outcome::Moved(moved)));
+        assert_eq!(line, "MoveToLeftHalf 0 0 855 1074");
     }
 }

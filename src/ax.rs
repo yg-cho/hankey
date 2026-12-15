@@ -75,8 +75,13 @@ fn window_of(app: &AXUIElement) -> Result<Window, AxError> {
         .ok()
         .and_then(|v| v.downcast::<CFArray>().ok())
         .ok_or(AxError::NoWindow)?;
-    let windows = unsafe { CFRetained::cast_unchecked::<CFArray<AXUIElement>>(windows) };
-    windows.get(0).map(Window).ok_or(AxError::NoWindow)
+    // Accessibility values, array elements included, are always CF objects.
+    let windows = unsafe { CFRetained::cast_unchecked::<CFArray<CFType>>(windows) };
+    windows
+        .iter()
+        .find_map(element)
+        .map(Window)
+        .ok_or(AxError::NoWindow)
 }
 
 pub fn window(target: Target) -> Result<Window, AxError> {

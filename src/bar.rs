@@ -1,11 +1,11 @@
 use crate::app::{Action, Request, Target};
 use crate::collect::{Disk, Pressure, Proc, ProcDetail, RunState, Snapshot};
 use crate::format::{bytes, percent, percent1, ratio, si_bytes, si_rate};
+use crate::history::Ring;
 use crate::readings::{Battery, LinkKind, PowerSource};
 
 pub const TOP: usize = 5;
-const GAUGE_CELLS: usize = 10;
-const NAME_WIDTH: usize = 18;
+const NAME_WIDTH: usize = 24;
 const FIGURE_SPACE: char = '\u{2007}';
 
 pub const CPU_TOP: &str = "CPU 상위";
@@ -79,12 +79,13 @@ pub struct ActionItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    Summary(String),
-    Detail(String),
+    /// The summary panel, drawn from [`panel`].
+    Panel,
     Section(&'static str),
     Process {
         target: Target,
-        title: String,
+        name: String,
+        value: String,
         actions: Vec<ActionItem>,
     },
     LastResult(String),
@@ -217,19 +218,13 @@ fn two_digit_width(n: u64) -> String {
     }
 }
 
-pub fn gauge(fraction: f64, cells: usize) -> String {
-    let filled = (fraction.clamp(0.0, 1.0) * cells as f64).round() as usize;
-    "▇".repeat(filled) + &"▁".repeat(cells - filled)
-}
-
 pub fn rows(
     snap: &Snapshot,
     frozen: &Frozen,
     last_result: Option<&str>,
     detail_available: bool,
 ) -> Vec<Row> {
-    let mut rows = summary(snap);
-    rows.push(Row::Separator);
+    let mut rows = vec![Row::Panel, Row::Separator];
     section(
         &mut rows,
         snap,
@@ -268,108 +263,240 @@ pub fn rows(
     rows
 }
 
-pub fn summary(snap: &Snapshot) -> Vec<Row> {
-    let mut rows = Vec::new();
-    cpu_section(&mut rows, snap);
-    mem_section(&mut rows, snap);
-    storage_section(&mut rows, snap);
-    battery_section(&mut rows, snap.battery.as_ref());
-    link_section(&mut rows, snap);
-    rows
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel {
+    pub sections: Vec<Section>,
 }
 
-fn heading(label: &str, percent: Option<f64>) -> Row {
-    Row::Summary(match percent {
-        Some(p) => format!(
-            "{label}: {}  {}",
-            percent1(p),
-            gauge(p / 100.0, GAUGE_CELLS)
-        ),
-        None => label.to_string(),
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    /// SF Symbol name.
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub value: String,
+    pub bar: Option<Bar>,
+    /// Recent CPU busy percent, oldest first. Empty for sections without a trend line.
+    pub history: Vec<u64>,
+    /// Each inner list is one line of facts, laid out in columns.
+    pub lines: Vec<Vec<Fact>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    pub fraction: f64,
+    /// `None` when the level is unknown; drawn in a neutral color.
+    pub level: Option<Level>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub label: String,
+    pub value: String,
+}
+
+fn fact(label: impl Into<String>, value: impl Into<String>) -> Fact {
+    Fact {
+        label: label.into(),
+        value: value.into(),
+    }
+}
+
+impl Section {
+    fn new(icon: &'static str, title: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            icon,
+            title,
+            value: value.into(),
+            bar: None,
+            history: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// The section as `label: value` lines, heading first, for accessibility clients.
+    pub fn text(&self) -> String {
+        let mut out = format!("{}: {}", self.title, self.value);
+        for f in self.lines.iter().flatten() {
+            out.push_str(&format!("\n{}: {}", f.label, f.value));
+        }
+        out
+    }
+
+    fn line(&mut self, facts: Vec<Fact>) {
+        if !facts.is_empty() {
+            self.lines.push(facts);
+        }
+    }
+}
+
+pub fn panel(snap: &Snapshot, cpu_history: &Ring) -> Panel {
+    Panel {
+        sections: vec![
+            cpu_section(snap, cpu_history),
+            mem_section(snap),
+            storage_section(snap),
+            battery_section(snap.battery.as_ref()),
+            link_section(snap),
+        ],
+    }
+}
+
+/// CPU busy percent as the panel shows it: the tick split when known, else the sampler's total.
+pub fn cpu_busy(snap: &Snapshot) -> f64 {
+    snap.cpu_split
+        .map_or(f64::from(snap.cpu.total), |s| s.busy())
+        .clamp(0.0, 100.0)
+}
+
+fn bar(percent: f64, level: Option<Level>) -> Option<Bar> {
+    Some(Bar {
+        fraction: (percent / 100.0).clamp(0.0, 1.0),
+        level,
     })
 }
 
-fn detail(label: &str, value: impl std::fmt::Display) -> Row {
-    Row::Detail(format!("{label}: {value}"))
-}
-
-fn cpu_section(rows: &mut Vec<Row>, snap: &Snapshot) {
-    let split = snap.cpu_split;
-    let busy = split.map_or(f64::from(snap.cpu.total), |s| s.busy());
-    rows.push(heading("CPU", Some(busy.clamp(0.0, 100.0))));
-    if let Some(s) = split {
-        rows.push(detail("시스템", percent1(s.system)));
-        rows.push(detail("사용자", percent1(s.user)));
-        rows.push(detail("대기", percent1(s.idle)));
+fn cpu_section(snap: &Snapshot, history: &Ring) -> Section {
+    let busy = cpu_busy(snap);
+    let mut s = Section::new("cpu", "CPU", percent1(busy));
+    s.bar = bar(busy, Some(Level::of_cpu(busy.round() as u64)));
+    s.history = history.iter().collect();
+    if let Some(split) = snap.cpu_split {
+        s.line(vec![
+            fact("시스템", percent1(split.system)),
+            fact("사용자", percent1(split.user)),
+            fact("대기", percent1(split.idle)),
+        ]);
     }
     let [one, five, fifteen] = snap.cpu.load;
-    rows.push(detail("부하", format!("{one:.2} {five:.2} {fifteen:.2}")));
+    s.line(vec![
+        fact("부하 1분", format!("{one:.2}")),
+        fact("5분", format!("{five:.2}")),
+        fact("15분", format!("{fifteen:.2}")),
+    ]);
+    s
 }
 
-fn mem_section(rows: &mut Vec<Row>, snap: &Snapshot) {
+fn mem_section(snap: &Snapshot) -> Section {
     let m = &snap.mem;
-    rows.push(heading("메모리", ratio(m.used, m.total)));
+    let used = ratio(m.used, m.total);
+    let mut s = Section::new(
+        "memorychip",
+        "메모리",
+        used.map_or("-".to_string(), percent1),
+    );
+    s.bar = used.and_then(|u| bar(u, Level::of_pressure(m.pressure)));
     let pressure_percent = snap.mem_split.and_then(|s| s.pressure_percent(m.total));
-    let level = (m.pressure != Pressure::Unknown).then(|| m.pressure.label());
-    match (pressure_percent, level) {
-        (Some(p), Some(l)) => rows.push(detail("압력", format!("{} ({l})", percent1(p)))),
-        (Some(p), None) => rows.push(detail("압력", percent1(p))),
-        (None, Some(l)) => rows.push(detail("압력", l)),
+    let stage = (m.pressure != Pressure::Unknown).then(|| m.pressure.label());
+    let mut facts = Vec::new();
+    match (pressure_percent, stage) {
+        (Some(p), Some(l)) => facts.push(fact("압력", format!("{} {l}", percent1(p)))),
+        (Some(p), None) => facts.push(fact("압력", percent1(p))),
+        (None, Some(l)) => facts.push(fact("압력", l)),
         (None, None) => {}
     }
-    if let Some(s) = snap.mem_split {
-        rows.push(detail("앱 메모리", bytes(s.app)));
-        rows.push(detail("와이어드 메모리", bytes(s.wired)));
-        rows.push(detail("압축됨", bytes(s.compressed)));
+    if let Some(split) = snap.mem_split {
+        facts.push(fact("앱", bytes(split.app)));
+        facts.push(fact("와이어드", bytes(split.wired)));
+        facts.push(fact("압축됨", bytes(split.compressed)));
+    }
+    s.lines = grid(facts);
+    s
+}
+
+/// Up to three facts share a line; four make two even lines.
+fn grid(facts: Vec<Fact>) -> Vec<Vec<Fact>> {
+    let per_line = if facts.len() == 4 { 2 } else { 3 };
+    facts.chunks(per_line).map(<[Fact]>::to_vec).collect()
+}
+
+pub fn storage_level(percent: f64) -> Level {
+    if percent >= 90.0 {
+        Level::High
+    } else if percent >= 75.0 {
+        Level::Elevated
+    } else {
+        Level::Normal
     }
 }
 
-fn storage_section(rows: &mut Vec<Row>, snap: &Snapshot) {
-    let Some(first) = snap.disks.first() else {
-        return;
-    };
+fn storage_section(snap: &Snapshot) -> Section {
     let used = |d: &Disk| d.total.saturating_sub(d.available);
-    rows.push(heading("저장 용량", ratio(used(first), first.total)));
+    let first = snap.disks.first().and_then(|d| ratio(used(d), d.total));
+    let mut s = Section::new(
+        "internaldrive",
+        "저장 용량",
+        first.map_or("-".to_string(), percent1),
+    );
+    s.bar = first.and_then(|p| bar(p, Some(storage_level(p))));
     let named = snap.disks.len() > 1;
     for d in &snap.disks {
-        let amount = format!("{} / {}", si_bytes(used(d)), si_bytes(d.total));
-        rows.push(Row::Detail(if named {
-            format!("{}: {amount}", d.name())
+        let prefix = if named {
+            format!("{} ", d.name())
         } else {
-            amount
-        }));
+            String::new()
+        };
+        s.line(vec![
+            fact(format!("{prefix}남은 용량"), si_bytes(d.available)),
+            fact(
+                format!("{prefix}사용 / 전체"),
+                format!("{} / {}", si_bytes(used(d)), si_bytes(d.total)),
+            ),
+        ]);
+    }
+    s
+}
+
+pub fn battery_level(charge: f64, source: Option<PowerSource>) -> Level {
+    match source {
+        Some(PowerSource::Adapter { .. }) => Level::Normal,
+        Some(PowerSource::Battery) | None if charge <= 20.0 => Level::High,
+        Some(PowerSource::Battery) | None if charge <= 40.0 => Level::Elevated,
+        Some(PowerSource::Battery) | None => Level::Normal,
     }
 }
 
-fn battery_section(rows: &mut Vec<Row>, battery: Option<&Battery>) {
+fn battery_section(battery: Option<&Battery>) -> Section {
     let Some(b) = battery else {
-        rows.push(Row::Summary("배터리: 설치되지 않음".to_string()));
-        return;
+        return Section::new("battery.0percent", "배터리", "설치되지 않음");
     };
-    rows.push(heading("배터리", b.charge));
+    let icon = match b.source {
+        Some(PowerSource::Adapter { charging: true }) => "battery.100percent.bolt",
+        _ => "battery.75percent",
+    };
+    let mut s = Section::new(
+        icon,
+        "배터리",
+        b.charge.map_or("-".to_string(), |c| format!("{c:.0}%")),
+    );
+    s.bar = b
+        .charge
+        .and_then(|c| bar(c, Some(battery_level(c, b.source))));
+    let mut facts = Vec::new();
     if let Some(source) = b.source {
-        rows.push(detail("전원 공급원", power_source(source)));
+        facts.push(fact("전원", power_source(source)));
     }
     if let Some(h) = b.health {
-        rows.push(detail("성능 최대치", percent1(h)));
+        facts.push(fact("성능 최대치", percent1(h)));
     }
     if let Some(c) = b.cycles {
-        rows.push(detail("사이클 수", c));
+        facts.push(fact("사이클", c.to_string()));
     }
     if let Some(t) = b.celsius {
-        rows.push(detail("온도", format!("{t:.1}°C")));
+        facts.push(fact("온도", format!("{t:.1}°C")));
     }
+    s.lines = grid(facts);
+    s
 }
 
 fn power_source(source: PowerSource) -> &'static str {
     match source {
-        PowerSource::Adapter { charging: true } => "전원 어댑터 (충전 중)",
-        PowerSource::Adapter { charging: false } => "전원 어댑터",
+        PowerSource::Adapter { charging: true } => "충전 중",
+        PowerSource::Adapter { charging: false } => "어댑터",
         PowerSource::Battery => "배터리",
     }
 }
 
-fn link_section(rows: &mut Vec<Row>, snap: &Snapshot) {
+fn link_section(snap: &Snapshot) -> Section {
     let kind = match &snap.link {
         None => "연결 없음",
         Some(l) => match l.kind {
@@ -378,12 +505,16 @@ fn link_section(rows: &mut Vec<Row>, snap: &Snapshot) {
             LinkKind::Other => &l.interface,
         },
     };
-    rows.push(Row::Summary(format!("네트워크: {kind}")));
+    let mut s = Section::new("network", "네트워크", kind);
+    let mut line = vec![
+        fact("↑ 업로드", si_rate(snap.net.tx)),
+        fact("↓ 다운로드", si_rate(snap.net.rx)),
+    ];
     if let Some(ip) = snap.link.as_ref().and_then(|l| l.ipv4) {
-        rows.push(detail("로컬 IP", ip));
+        line.push(fact("로컬 IP", ip.to_string()));
     }
-    rows.push(detail("업로드", si_rate(snap.net.tx)));
-    rows.push(detail("다운로드", si_rate(snap.net.rx)));
+    s.line(line);
+    s
 }
 
 /// Whether `b` can reuse the menu items built for `a`: same kinds of rows
@@ -417,7 +548,8 @@ fn section(
         let value = current(snap, t).map_or_else(|| GONE.to_string(), value);
         Row::Process {
             target: t.clone(),
-            title: format!("{:<NAME_WIDTH$} {value:>9}", clip(&t.name)),
+            name: clip(&t.name),
+            value,
             actions: actions.iter().map(|&a| action_item(t, a)).collect(),
         }
     }));

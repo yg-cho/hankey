@@ -1,5 +1,7 @@
+mod panel;
+
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -9,18 +11,22 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSColor, NSControlStateValueOff,
     NSControlStateValueOn, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSForegroundColorAttributeName, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSForegroundColorAttributeName, NSMenu, NSMenuDelegate, NSMenuItem, NSMutableParagraphStyle,
+    NSParagraphStyleAttributeName, NSStatusBar, NSStatusItem, NSTextAlignment, NSTextTab,
     NSVariableStatusItemLength,
 };
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSMutableAttributedString, NSRunLoop, NSRunLoopCommonModes,
-    NSString, NSTimer, NSUserDefaults, ns_string,
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSRunLoop,
+    NSRunLoopCommonModes, NSString, NSTimer, NSUserDefaults, ns_string,
 };
 use salpi::app::{Request, result_text};
 use salpi::bar::{self, ActionItem, Frozen, Level, MenuState, Row, Segment, TitleStyle};
 use salpi::collect::{Cadence, Sampler, Snapshot};
 use salpi::control;
+use salpi::history::Ring;
 use salpi::readings::Readings;
+
+use panel::PanelView;
 
 pub const CADENCE: Cadence = Cadence {
     process_list_every: 1,
@@ -30,12 +36,17 @@ const CLOSED_TICK_SECS: f64 = 3.0;
 const OPEN_TICK_SECS: f64 = 1.0;
 const FULL_SAMPLE_EVERY_CLOSED_TICKS: u32 = 10;
 const SLOW_READINGS_EVERY_OPEN_TICKS: u32 = 10;
+/// Open ticks per trend point, so the CPU line keeps the closed tick's 3 s spacing.
+const TREND_EVERY_OPEN_TICKS: u32 = 3;
+/// Right tab stop for process values, inside the panel's width and clear of the submenu arrow.
+const VALUE_TAB: f64 = 236.0;
 pub const DEFAULTS: &str = "local.salpi-bar";
 
 struct State {
     sampler: Sampler,
     readings: Readings,
     snap: Snapshot,
+    cpu_history: Ring,
     menu: MenuState,
     ticks: u32,
     style: TitleStyle,
@@ -43,6 +54,8 @@ struct State {
     last_result: Option<String>,
     rows: Vec<Row>,
     items: Vec<Retained<NSMenuItem>>,
+    /// Built on the first open and kept, so later opens reuse it.
+    panel: Option<(Retained<NSMenuItem>, Retained<PanelView>)>,
     timer: Option<Retained<NSTimer>>,
 }
 
@@ -73,15 +86,23 @@ define_class!(
             let mut st = self.ivars().state.borrow_mut();
             let st = &mut *st;
             st.ticks += 1;
-            match st.menu {
+            let trend_point = match st.menu {
                 MenuState::Closed if !st.ticks.is_multiple_of(FULL_SAMPLE_EVERY_CLOSED_TICKS) => {
                     st.sampler.sample_cpu_mem(&mut st.snap);
                     st.readings.sample_split(&mut st.snap);
+                    true
                 }
-                MenuState::Closed => st.sample(true),
+                MenuState::Closed => {
+                    st.sample(true);
+                    true
+                }
                 MenuState::Open(_) => {
                     st.sample(st.ticks.is_multiple_of(SLOW_READINGS_EVERY_OPEN_TICKS));
+                    st.ticks.is_multiple_of(TREND_EVERY_OPEN_TICKS)
                 }
+            };
+            if trend_point {
+                st.cpu_history.push(bar::cpu_busy(&st.snap).round() as u64);
             }
             if let MenuState::Open(frozen) = &st.menu {
                 let rows = bar::rows(
@@ -92,14 +113,17 @@ define_class!(
                 );
                 if bar::same_shape(&st.rows, &rows) {
                     for (item, row) in st.items.iter().zip(&rows) {
-                        if let Some(title) = live_title(row) {
-                            set_title_if_changed(item, title);
+                        if let Row::Process { name, value, .. } = row {
+                            set_process_title(item, name, value);
                         }
                     }
                 } else {
-                    st.items = self.rebuild_menu(&rows, st.style);
+                    st.items = self.rebuild_menu(st, &rows);
                 }
                 st.rows = rows;
+                if let Some((_, view)) = &st.panel {
+                    view.set_panel(bar::panel(&st.snap, &st.cpu_history));
+                }
             }
             self.show_title(st);
         }
@@ -162,7 +186,7 @@ define_class!(
                     st.last_result.as_deref(),
                     self.detail_available(),
                 );
-                st.items = self.rebuild_menu(&rows, st.style);
+                st.items = self.rebuild_menu(st, &rows);
                 st.rows = rows;
                 st.menu = MenuState::Open(frozen);
                 st.ticks = 0;
@@ -244,35 +268,46 @@ impl Controller {
         st.timer = Some(timer);
     }
 
-    fn rebuild_menu(&self, rows: &[Row], style: TitleStyle) -> Vec<Retained<NSMenuItem>> {
+    fn rebuild_menu(&self, st: &mut State, rows: &[Row]) -> Vec<Retained<NSMenuItem>> {
         let mtm = self.mtm();
         let menu = &self.ivars().menu;
         menu.removeAllItems();
         rows.iter()
             .map(|row| {
                 let item = match row {
-                    Row::Summary(text) | Row::LastResult(text) => {
-                        let item = self.item(text, None);
-                        item.setEnabled(false);
-                        item
+                    Row::Panel => {
+                        let panel = bar::panel(&st.snap, &st.cpu_history);
+                        let (item, view) = st.panel.get_or_insert_with(|| {
+                            let view = PanelView::new(mtm, panel.clone(), false);
+                            let item = self.item("", None);
+                            item.setView(Some(&view));
+                            (item, view)
+                        });
+                        view.set_panel(panel);
+                        item.clone()
                     }
-                    Row::Detail(text) => {
+                    Row::LastResult(text) => {
                         let item = self.item(text, None);
                         item.setEnabled(false);
-                        item.setIndentationLevel(1);
                         item
                     }
                     Row::Section(name) => {
                         NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(name), mtm)
                     }
-                    Row::Process { title, actions, .. } => {
-                        let item = self.item(title, None);
+                    Row::Process {
+                        name,
+                        value,
+                        actions,
+                        ..
+                    } => {
+                        let item = self.item("", None);
+                        set_process_title(&item, name, value);
                         item.setSubmenu(Some(&self.actions_menu(actions)));
                         item
                     }
                     Row::StyleMenu => {
                         let item = self.item(bar::STYLE_MENU, None);
-                        item.setSubmenu(Some(&self.style_menu(style)));
+                        item.setSubmenu(Some(&self.style_menu(st.style)));
                         item
                     }
                     Row::OpenDetail => self.item(bar::OPEN_DETAIL, Some(sel!(openDetail:))),
@@ -342,18 +377,48 @@ impl Controller {
     }
 }
 
-fn live_title(row: &Row) -> Option<&str> {
-    match row {
-        Row::Summary(text) | Row::Detail(text) | Row::Process { title: text, .. } => Some(text),
-        _ => None,
+/// `name<tab>value`, the value right-aligned at a tab stop in monospaced digits.
+fn set_process_title(item: &NSMenuItem, name: &str, value: &str) {
+    let plain = NSString::from_str(&format!("{name}\t{value}"));
+    if item.title() == plain {
+        return;
     }
-}
-
-fn set_title_if_changed(item: &NSMenuItem, title: &str) {
-    let title = NSString::from_str(title);
-    if item.title() != title {
-        item.setTitle(&title);
+    let size = NSFont::menuFontOfSize(0.0).pointSize();
+    let style = NSMutableParagraphStyle::new();
+    let tab = unsafe {
+        NSTextTab::initWithTextAlignment_location_options(
+            NSTextTab::alloc(),
+            NSTextAlignment::Right,
+            VALUE_TAB,
+            &NSDictionary::new(),
+        )
+    };
+    style.setTabStops(Some(&NSArray::from_retained_slice(&[tab])));
+    let title = NSMutableAttributedString::new();
+    let runs = [
+        (format!("{name}\t"), NSFont::menuFontOfSize(size)),
+        (
+            value.to_string(),
+            NSFont::monospacedDigitSystemFontOfSize_weight(size, unsafe { NSFontWeightRegular }),
+        ),
+    ];
+    for (text, font) in runs {
+        let keys = [unsafe { NSFontAttributeName }, unsafe {
+            NSParagraphStyleAttributeName
+        }];
+        let values: [&AnyObject; 2] = [&font, &style];
+        let attrs = NSDictionary::from_slices(&keys, &values);
+        let run = unsafe {
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(&text),
+                Some(&attrs),
+            )
+        };
+        title.appendAttributedString(&run);
     }
+    item.setTitle(&plain);
+    item.setAttributedTitle(Some(&title));
 }
 
 fn style_key() -> &'static NSString {
@@ -417,9 +482,6 @@ pub fn run(
         button.setFont(Some(&font));
     }
     let menu = plain_menu(mtm);
-    let size = NSFont::menuFontOfSize(0.0).pointSize();
-    let font = NSFont::monospacedSystemFontOfSize_weight(size, unsafe { NSFontWeightRegular });
-    unsafe { menu.setFont(Some(&font)) };
     status.setMenu(Some(&menu));
 
     let defaults = match fixed_style {
@@ -450,6 +512,7 @@ pub fn run(
                 sampler,
                 readings,
                 snap,
+                cpu_history: Ring::default(),
                 menu: MenuState::Closed,
                 ticks: 0,
                 style,
@@ -457,6 +520,7 @@ pub fn run(
                 last_result: None,
                 rows: Vec::new(),
                 items: Vec::new(),
+                panel: None,
                 timer: None,
             }),
         });
@@ -470,4 +534,29 @@ pub fn run(
     controller.restart_timer(CLOSED_TICK_SECS);
 
     app.run();
+}
+
+/// `salpi-bar --render`: samples the current values, draws the summary panel into a PNG
+/// and returns. No status item, no saved style.
+pub fn render(
+    mtm: MainThreadMarker,
+    mut sampler: Sampler,
+    path: &Path,
+    dark: Option<bool>,
+) -> Result<(), String> {
+    NSApplication::sharedApplication(mtm);
+    let mut snap = Snapshot::default();
+    let mut readings = Readings::new();
+    let mut cpu_history = Ring::default();
+    sampler.sample(&mut snap);
+    readings.sample_split(&mut snap);
+    readings.sample_slow(&mut snap);
+    // The trend line spans 60 points; sample them 100 ms apart instead of waiting 3 minutes.
+    for _ in 0..salpi::history::LEN {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        readings.sample_split(&mut snap);
+        cpu_history.push(bar::cpu_busy(&snap).round() as u64);
+    }
+    sampler.sample(&mut snap);
+    panel::render(mtm, bar::panel(&snap, &cpu_history), path, dark)
 }

@@ -2,10 +2,11 @@ use salpi::app::{Action, Request, Target};
 use std::net::Ipv4Addr;
 
 use salpi::bar::{
-    CPU_TOP, Frozen, GONE, Level, MEM_TOP, Row, STOPPED, Segment, TitleStyle, gauge, rows,
-    same_shape, summary, title,
+    Bar, CPU_TOP, Fact, Frozen, GONE, Level, MEM_TOP, Panel, Row, STOPPED, Section, Segment,
+    TitleStyle, battery_level, panel, rows, same_shape, storage_level, title,
 };
 use salpi::collect::{Cpu, Disk, Mem, NetRate, Pressure, Proc, ProcDetail, RunState, Snapshot};
+use salpi::history::Ring;
 use salpi::readings::{Battery, CpuSplit, Link, LinkKind, MemSplit, PowerSource};
 
 const GB: u64 = 1 << 30;
@@ -93,6 +94,7 @@ fn busy() -> Snapshot {
     )
 }
 
+/// Each process row as its target and `name|value`.
 fn processes_in(rows: &[Row], section: &'static str) -> Vec<(Target, String)> {
     let start = rows
         .iter()
@@ -101,7 +103,12 @@ fn processes_in(rows: &[Row], section: &'static str) -> Vec<(Target, String)> {
     rows[start + 1..]
         .iter()
         .map_while(|r| match r {
-            Row::Process { target, title, .. } => Some((target.clone(), title.clone())),
+            Row::Process {
+                target,
+                name,
+                value,
+                ..
+            } => Some((target.clone(), format!("{name}|{value}"))),
             _ => None,
         })
         .collect()
@@ -265,23 +272,6 @@ fn style_keys_round_trip_and_reject_unknown_names() {
 }
 
 #[test]
-fn gauge_fills_cells_by_rounded_fraction() {
-    assert_eq!(gauge(0.0, 10), "▁▁▁▁▁▁▁▁▁▁");
-    assert_eq!(gauge(1.0, 10), "▇▇▇▇▇▇▇▇▇▇");
-    assert_eq!(gauge(0.25, 10), "▇▇▇▁▁▁▁▁▁▁");
-    assert_eq!(gauge(0.24, 10), "▇▇▁▁▁▁▁▁▁▁");
-    assert_eq!(gauge(0.04, 10), "▁▁▁▁▁▁▁▁▁▁");
-    assert_eq!(gauge(0.05, 10), "▇▁▁▁▁▁▁▁▁▁");
-}
-
-#[test]
-fn gauge_clamps_out_of_range_fractions() {
-    assert_eq!(gauge(-0.5, 5), "▁▁▁▁▁");
-    assert_eq!(gauge(1.7, 5), "▇▇▇▇▇");
-    assert_eq!(gauge(f64::NAN, 5), "▁▁▁▁▁");
-}
-
-#[test]
 fn top_lists_take_five_readable_processes_by_value() {
     let frozen = Frozen::pick(&busy());
     let pids = |list: &[Target]| list.iter().map(|t| t.pid).collect::<Vec<_>>();
@@ -292,19 +282,19 @@ fn top_lists_take_five_readable_processes_by_value() {
 }
 
 #[test]
-fn rows_lay_out_summary_sections_and_tail_in_order() {
+fn rows_put_the_panel_first_then_process_sections_and_tail() {
     let snap = busy();
     let frozen = Frozen::pick(&snap);
     let rows = rows(&snap, &frozen, Some("yes(16) 일시 정지 완료"), true);
 
-    let sep = summary(&snap).len();
-    assert_eq!(rows[..sep], summary(&snap));
-    assert_eq!(rows[sep], Row::Separator);
-    assert_eq!(rows[sep + 1], Row::Section(CPU_TOP));
-    assert_eq!(rows[sep + 7], Row::Section(MEM_TOP));
-    assert_eq!(rows[sep + 13], Row::Section(STOPPED));
     assert_eq!(
-        rows[sep + 15..],
+        rows[..3],
+        [Row::Panel, Row::Separator, Row::Section(CPU_TOP)]
+    );
+    assert_eq!(rows[8], Row::Section(MEM_TOP));
+    assert_eq!(rows[14], Row::Section(STOPPED));
+    assert_eq!(
+        rows[16..],
         [
             Row::LastResult("최근 동작: yes(16) 일시 정지 완료".to_string()),
             Row::Separator,
@@ -313,25 +303,20 @@ fn rows_lay_out_summary_sections_and_tail_in_order() {
             Row::Quit,
         ]
     );
-    assert_eq!(
-        processes_in(&rows, CPU_TOP)[0].1,
-        format!("{:<18} {:>9}", "yes", "99.5%")
-    );
-    assert_eq!(
-        processes_in(&rows, MEM_TOP)[0].1,
-        format!("{:<18} {:>9}", "a", "800.0 MB")
-    );
+    assert_eq!(processes_in(&rows, CPU_TOP)[0].1, "yes|99.5%");
+    assert_eq!(processes_in(&rows, MEM_TOP)[0].1, "a|800.0 MB");
 }
 
-fn summary_texts(snap: &Snapshot) -> Vec<String> {
-    summary(snap)
-        .into_iter()
-        .map(|row| match row {
-            Row::Summary(t) => t,
-            Row::Detail(t) => format!("  {t}"),
-            other => panic!("not a summary row: {other:?}"),
-        })
-        .collect()
+fn texts(panel: &Panel) -> Vec<String> {
+    panel.sections.iter().map(Section::text).collect()
+}
+
+fn line_widths(section: &Section) -> Vec<usize> {
+    section.lines.iter().map(Vec::len).collect()
+}
+
+fn no_history() -> Ring {
+    Ring::default()
 }
 
 fn full() -> Snapshot {
@@ -367,37 +352,53 @@ fn full() -> Snapshot {
 }
 
 #[test]
-fn summary_shows_five_sections_with_one_fact_per_row() {
+fn panel_shows_five_sections_in_runcat_order_from_a_fixed_snapshot() {
+    let panel = panel(&full(), &no_history());
     assert_eq!(
-        summary_texts(&full()),
+        texts(&panel),
         [
-            "CPU: 25.1%  ▇▇▇▁▁▁▁▁▁▁",
-            "  시스템: 8.0%",
-            "  사용자: 17.1%",
-            "  대기: 74.9%",
-            "  부하: 2.50 3.00 2.75",
-            "메모리: 81.2%  ▇▇▇▇▇▇▇▇▁▁",
-            "  압력: 68.8% (주의)",
-            "  앱 메모리: 3.2 GB",
-            "  와이어드 메모리: 6.0 GB",
-            "  압축됨: 5.0 GB",
-            "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁",
-            "  48.3 GB / 107.4 GB",
-            "배터리: 62.0%  ▇▇▇▇▇▇▁▁▁▁",
-            "  전원 공급원: 전원 어댑터 (충전 중)",
-            "  성능 최대치: 100.0%",
-            "  사이클 수: 57",
-            "  온도: 30.1°C",
-            "네트워크: Wi-Fi",
-            "  로컬 IP: 10.1.2.3",
-            "  업로드: 4.3 kB/s",
-            "  다운로드: 8.4 kB/s",
+            "CPU: 25.1%\n시스템: 8.0%\n사용자: 17.1%\n대기: 74.9%\n부하 1분: 2.50\n5분: 3.00\n15분: 2.75",
+            "메모리: 81.2%\n압력: 68.8% 주의\n앱: 3.2 GB\n와이어드: 6.0 GB\n압축됨: 5.0 GB",
+            "저장 용량: 45.0%\n남은 용량: 59.1 GB\n사용 / 전체: 48.3 GB / 107.4 GB",
+            "배터리: 62%\n전원: 충전 중\n성능 최대치: 100.0%\n사이클: 57\n온도: 30.1°C",
+            "네트워크: Wi-Fi\n↑ 업로드: 4.3 kB/s\n↓ 다운로드: 8.4 kB/s\n로컬 IP: 10.1.2.3",
         ]
+    );
+    let icons: Vec<&str> = panel.sections.iter().map(|s| s.icon).collect();
+    assert_eq!(
+        icons,
+        [
+            "cpu",
+            "memorychip",
+            "internaldrive",
+            "battery.100percent.bolt",
+            "network"
+        ]
+    );
+    let bars: Vec<Option<Bar>> = panel.sections.iter().map(|s| s.bar).collect();
+    let near = |bar: Option<Bar>, fraction: f64, level: Option<Level>| {
+        let bar = bar.expect("bar");
+        (bar.fraction - fraction).abs() < 1e-3 && bar.level == level
+    };
+    assert!(near(bars[0], 0.25125, Some(Level::Normal)));
+    assert!(near(bars[1], 0.8125, Some(Level::Elevated)));
+    assert!(near(bars[2], 0.45, Some(Level::Normal)));
+    assert!(near(bars[3], 0.62, Some(Level::Normal)));
+    assert_eq!(bars[4], None, "network has no bar");
+}
+
+#[test]
+fn details_share_lines_in_even_columns() {
+    let panel = panel(&full(), &no_history());
+    let widths: Vec<Vec<usize>> = panel.sections.iter().map(line_widths).collect();
+    assert_eq!(
+        widths,
+        [vec![3, 3], vec![2, 2], vec![2], vec![2, 2], vec![3]]
     );
 }
 
 #[test]
-fn unreadable_facts_hide_their_rows_instead_of_showing_zero() {
+fn unreadable_facts_are_absent_instead_of_zero() {
     let mut snap = full();
     snap.cpu_split = None;
     snap.mem_split = None;
@@ -410,94 +411,166 @@ fn unreadable_facts_hide_their_rows_instead_of_showing_zero() {
         celsius: None,
     });
     snap.link.as_mut().unwrap().ipv4 = None;
+    let panel = panel(&snap, &no_history());
     assert_eq!(
-        summary_texts(&snap),
+        texts(&panel),
         [
-            "CPU: 25.0%  ▇▇▇▁▁▁▁▁▁▁",
-            "  부하: 2.50 3.00 2.75",
-            "메모리: 81.2%  ▇▇▇▇▇▇▇▇▁▁",
-            "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁",
-            "  48.3 GB / 107.4 GB",
-            "배터리",
-            "네트워크: Wi-Fi",
-            "  업로드: 4.3 kB/s",
-            "  다운로드: 8.4 kB/s",
+            "CPU: 25.0%\n부하 1분: 2.50\n5분: 3.00\n15분: 2.75",
+            "메모리: 81.2%",
+            "저장 용량: 45.0%\n남은 용량: 59.1 GB\n사용 / 전체: 48.3 GB / 107.4 GB",
+            "배터리: -",
+            "네트워크: Wi-Fi\n↑ 업로드: 4.3 kB/s\n↓ 다운로드: 8.4 kB/s",
         ]
     );
+    assert_eq!(
+        panel.sections[1].bar.unwrap().level,
+        None,
+        "unknown pressure"
+    );
+    assert_eq!(panel.sections[3].bar, None, "no charge, no bar");
+    assert!(panel.sections[3].lines.is_empty());
 }
 
 #[test]
-fn pressure_row_shows_whatever_part_is_known() {
-    let mut snap = full();
-    let pressure_row = |snap: &Snapshot| {
-        summary_texts(snap)
-            .into_iter()
-            .find(|t| t.starts_with("  압력"))
+fn pressure_fact_shows_whatever_part_is_known() {
+    let pressure = |snap: &Snapshot| {
+        panel(snap, &no_history()).sections[1]
+            .lines
+            .iter()
+            .flatten()
+            .find(|f| f.label == "압력")
+            .map(|f| f.value.clone())
     };
+    let mut snap = full();
     snap.mem.pressure = Pressure::Unknown;
-    assert_eq!(pressure_row(&snap).as_deref(), Some("  압력: 68.8%"));
+    assert_eq!(pressure(&snap).as_deref(), Some("68.8%"));
     snap.mem_split = None;
     snap.mem.pressure = Pressure::Critical;
-    assert_eq!(pressure_row(&snap).as_deref(), Some("  압력: 위험"));
-}
-
-#[test]
-fn no_battery_is_one_row() {
-    let mut snap = full();
-    snap.battery = None;
-    let texts = summary_texts(&snap);
-    let at = texts.iter().position(|t| t.starts_with("배터리")).unwrap();
-    assert_eq!(texts[at], "배터리: 설치되지 않음");
-    assert_eq!(texts[at + 1], "네트워크: Wi-Fi");
-}
-
-#[test]
-fn network_heading_names_the_link_or_says_none() {
-    let mut snap = full();
-    let heading = |snap: &Snapshot| {
-        summary_texts(snap)
-            .into_iter()
-            .find(|t| t.starts_with("네트워크"))
-            .unwrap()
-    };
-    snap.link.as_mut().unwrap().kind = LinkKind::Ethernet;
-    assert_eq!(heading(&snap), "네트워크: 이더넷");
-    snap.link.as_mut().unwrap().kind = LinkKind::Other;
-    assert_eq!(heading(&snap), "네트워크: en0");
-    snap.link = None;
-    assert_eq!(heading(&snap), "네트워크: 연결 없음");
-    let texts = summary_texts(&snap);
-    assert!(!texts.iter().any(|t| t.contains("로컬 IP")));
-    assert!(texts.contains(&"  다운로드: 8.4 kB/s".to_string()));
-}
-
-#[test]
-fn power_source_says_battery_or_adapter_and_charging() {
-    let source_row = |source| {
-        let mut snap = full();
-        snap.battery.as_mut().unwrap().source = Some(source);
-        summary_texts(&snap)
-            .into_iter()
-            .find(|t| t.contains("전원 공급원"))
-            .unwrap()
-    };
-    assert_eq!(source_row(PowerSource::Battery), "  전원 공급원: 배터리");
+    assert_eq!(pressure(&snap).as_deref(), Some("위험"));
     assert_eq!(
-        source_row(PowerSource::Adapter { charging: false }),
-        "  전원 공급원: 전원 어댑터"
+        panel(&snap, &no_history()).sections[1].bar.unwrap().level,
+        Some(Level::High)
     );
 }
 
 #[test]
-fn several_volumes_get_one_named_row_each() {
-    let texts = summary_texts(&busy());
-    let at = texts
-        .iter()
-        .position(|t| t.starts_with("저장 용량"))
-        .unwrap();
-    assert_eq!(texts[at], "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁");
-    assert_eq!(texts[at + 1], "  /: 48.3 GB / 107.4 GB");
-    assert_eq!(texts[at + 2], "  USB: 1.1 GB / 10.7 GB");
+fn no_battery_is_a_value_without_bar_or_details() {
+    let mut snap = full();
+    snap.battery = None;
+    let battery = &panel(&snap, &no_history()).sections[3];
+    assert_eq!(battery.text(), "배터리: 설치되지 않음");
+    assert_eq!(battery.bar, None);
+    assert!(battery.lines.is_empty());
+}
+
+#[test]
+fn network_value_names_the_link_or_says_none() {
+    let mut snap = full();
+    let value = |snap: &Snapshot| panel(snap, &no_history()).sections[4].value.clone();
+    snap.link.as_mut().unwrap().kind = LinkKind::Ethernet;
+    assert_eq!(value(&snap), "이더넷");
+    snap.link.as_mut().unwrap().kind = LinkKind::Other;
+    assert_eq!(value(&snap), "en0");
+    snap.link = None;
+    let network = &panel(&snap, &no_history()).sections[4];
+    assert_eq!(
+        network.text(),
+        "네트워크: 연결 없음\n↑ 업로드: 4.3 kB/s\n↓ 다운로드: 8.4 kB/s"
+    );
+    assert_eq!(network.bar, None);
+}
+
+#[test]
+fn power_source_says_battery_adapter_or_charging() {
+    let source = |source| {
+        let mut snap = full();
+        snap.battery.as_mut().unwrap().source = Some(source);
+        panel(&snap, &no_history()).sections[3].lines[0][0].clone()
+    };
+    let fact = |value: &str| Fact {
+        label: "전원".to_string(),
+        value: value.to_string(),
+    };
+    assert_eq!(source(PowerSource::Battery), fact("배터리"));
+    assert_eq!(
+        source(PowerSource::Adapter { charging: false }),
+        fact("어댑터")
+    );
+    assert_eq!(
+        source(PowerSource::Adapter { charging: true }),
+        fact("충전 중")
+    );
+}
+
+#[test]
+fn storage_level_is_elevated_from_75_and_high_from_90() {
+    for (percent, level) in [
+        (0.0, Level::Normal),
+        (74.9, Level::Normal),
+        (75.0, Level::Elevated),
+        (89.9, Level::Elevated),
+        (90.0, Level::High),
+        (100.0, Level::High),
+    ] {
+        assert_eq!(storage_level(percent), level, "{percent}%");
+    }
+    let mut snap = full();
+    snap.disks[0].available = 5 * GB;
+    let bar = panel(&snap, &no_history()).sections[2].bar.unwrap();
+    assert_eq!(bar.level, Some(Level::High));
+}
+
+#[test]
+fn battery_level_is_normal_on_adapter_and_drops_at_40_and_20_on_battery() {
+    let on_battery = Some(PowerSource::Battery);
+    for (charge, level) in [
+        (100.0, Level::Normal),
+        (40.1, Level::Normal),
+        (40.0, Level::Elevated),
+        (20.1, Level::Elevated),
+        (20.0, Level::High),
+        (3.0, Level::High),
+    ] {
+        assert_eq!(
+            battery_level(charge, on_battery),
+            level,
+            "{charge}% on battery"
+        );
+        assert_eq!(
+            battery_level(charge, None),
+            level,
+            "{charge}% unknown source"
+        );
+    }
+    for charging in [true, false] {
+        let adapter = Some(PowerSource::Adapter { charging });
+        assert_eq!(battery_level(5.0, adapter), Level::Normal);
+    }
+}
+
+#[test]
+fn cpu_history_passes_through_oldest_first() {
+    let mut ring = Ring::default();
+    for v in 0..70 {
+        ring.push(v);
+    }
+    let panel = panel(&full(), &ring);
+    assert_eq!(panel.sections[0].history, (10..70).collect::<Vec<u64>>());
+    assert!(
+        panel.sections[1..].iter().all(|s| s.history.is_empty()),
+        "only CPU has a trend line"
+    );
+}
+
+#[test]
+fn several_volumes_get_one_named_line_each() {
+    let storage = &panel(&busy(), &no_history()).sections[2];
+    assert_eq!(storage.value, "45.0%");
+    assert_eq!(
+        storage.text(),
+        "저장 용량: 45.0%\n/ 남은 용량: 59.1 GB\n/ 사용 / 전체: 48.3 GB / 107.4 GB\n\
+         USB 남은 용량: 9.7 GB\nUSB 사용 / 전체: 1.1 GB / 10.7 GB"
+    );
 }
 
 #[test]
@@ -510,8 +583,10 @@ fn same_shape_detects_a_row_appearing_while_the_menu_is_open() {
     changed.net.rx = 9_999_999;
     assert!(same_shape(&before, &rows(&changed, &frozen, None, true)));
 
-    changed.link.as_mut().unwrap().ipv4 = None;
-    assert!(!same_shape(&before, &rows(&changed, &frozen, None, true)));
+    assert!(!same_shape(
+        &before,
+        &rows(&changed, &frozen, Some("yes(16) 재개 완료"), true)
+    ));
 
     let mut other = frozen.clone();
     other.cpu_top[0] = target(99, "other");
@@ -553,8 +628,8 @@ fn frozen_rows_keep_order_and_members_when_ranks_change() {
     let cpu_rows = processes_in(&rows(&after, &frozen, None, true), CPU_TOP);
 
     assert_eq!(pids(&cpu_rows), order_before);
-    assert_eq!(cpu_rows[0].1, format!("{:<18} {:>9}", "yes", "0.5%"));
-    assert_eq!(cpu_rows[1].1, format!("{:<18} {:>9}", "f", "65.0%"));
+    assert_eq!(cpu_rows[0].1, "yes|0.5%");
+    assert_eq!(cpu_rows[1].1, "f|65.0%");
 }
 
 #[test]
@@ -571,8 +646,8 @@ fn vanished_or_reused_pid_rows_stay_and_read_gone() {
     let cpu_rows = processes_in(&rows(&after, &frozen, None, true), CPU_TOP);
 
     assert_eq!(pids(&cpu_rows), [16, 15, 14, 13, 12]);
-    assert_eq!(cpu_rows[0].1, format!("{:<18} {:>9}", "yes", GONE));
-    assert_eq!(cpu_rows[1].1, format!("{:<18} {:>9}", "f", GONE));
+    assert_eq!(cpu_rows[0].1, format!("yes|{GONE}"));
+    assert_eq!(cpu_rows[1].1, format!("f|{GONE}"));
 }
 
 #[test]
@@ -639,14 +714,14 @@ fn process_menu_items_carry_pid_start_time_and_action() {
 }
 
 #[test]
-fn long_names_are_clipped_to_the_name_column() {
+fn long_names_are_clipped_before_the_value_tab() {
     let snap = snapshot(
         1.0,
         GB,
         Pressure::Normal,
         vec![proc(
             30,
-            "com.apple.WebKit.WebContent",
+            "com.apple.WebKit.WebContent.Helper",
             9.0,
             MB,
             RunState::Run,
@@ -654,8 +729,5 @@ fn long_names_are_clipped_to_the_name_column() {
     );
     let frozen = Frozen::pick(&snap);
     let cpu_rows = processes_in(&rows(&snap, &frozen, None, true), CPU_TOP);
-    assert_eq!(
-        cpu_rows[0].1,
-        format!("{:<18} {:>9}", "com.apple.WebKit.…", "9.0%")
-    );
+    assert_eq!(cpu_rows[0].1, "com.apple.WebKit.WebCon…|9.0%");
 }

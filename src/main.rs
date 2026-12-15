@@ -72,8 +72,9 @@ fn run(terminal: &mut DefaultTerminal, mut sampler: Sampler, interval: Duration)
     let mut snap = Snapshot::default();
     let mut hist = History::default();
     let mut app = App::new(std::process::id());
+    // Fills the first screen. Its rates cover only the moments since Sampler::new(),
+    // so it stays out of the history, where one inflated value would set the graph scale.
     sampler.sample(&mut snap);
-    hist.record(&snap);
     let mut next_sample = Instant::now() + interval;
 
     loop {

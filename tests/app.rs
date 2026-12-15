@@ -99,10 +99,6 @@ fn top_row_stays_current_until_the_user_moves() {
     app.sync(&next);
     assert_eq!(app.current(&rows(&app, &next)), Some(420));
     assert_eq!(app.scroll, 0);
-    assert_eq!(
-        update(&mut app, Key::Char('z'), &next),
-        Some(Effect::Apply(Request { target: target(420, "sleep"), action: Action::Suspend }))
-    );
 
     update(&mut app, Key::Down, &next);
     assert_eq!(app.selected, Some(42));
@@ -254,6 +250,38 @@ fn suspend_and_resume_apply_without_confirm() {
         Some(Effect::Apply(Request { target: target(420, "sleep"), action: Action::Resume }))
     );
     assert_eq!(app.mode, Mode::Browse);
+}
+
+#[test]
+fn unmoved_selection_confirms_every_action_and_pins_the_top_row() {
+    let snap = snapshot();
+    for action in [Action::Terminate, Action::Kill, Action::Suspend, Action::Resume] {
+        let mut app = app_on(&snap);
+        assert_eq!(update(&mut app, Key::Char(action.spec().key), &snap), None);
+        assert_eq!(app.mode, Mode::Confirm(Request { target: target(42, "Safari"), action }));
+        assert_eq!(app.selected, Some(42));
+    }
+}
+
+#[test]
+fn confirm_from_unmoved_selection_applies_to_the_pinned_pid_after_resort() {
+    let snap = snapshot();
+    let mut app = app_on(&snap);
+    assert_eq!(update(&mut app, Key::Char('z'), &snap), None);
+
+    let mut next = snapshot();
+    for p in &mut next.procs {
+        if p.pid == 420 {
+            p.detail.as_mut().unwrap().cpu = 99.0;
+        }
+    }
+    app.sync(&next);
+    assert_eq!(pids(&app, &next)[0], 420);
+    assert_eq!(
+        update(&mut app, Key::Char('y'), &next),
+        Some(Effect::Apply(Request { target: target(42, "Safari"), action: Action::Suspend }))
+    );
+    assert_eq!(app.selected, Some(42));
 }
 
 #[test]

@@ -337,8 +337,12 @@ fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
     app.selected = Some(rows[row].pid);
 }
 
+/// Before the first move the top row changes with every refresh, so the key
+/// pins it and always asks, whatever the action's `confirm` flag says.
 fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> {
+    let unmoved = app.selected.is_none();
     let pid = app.current(&rows(app, snap))?;
+    app.selected = Some(pid);
     let proc = snap.procs.iter().find(|p| p.pid == pid)?;
     match target_for(app.self_pid, proc, spec.action, snap) {
         Err(e) => {
@@ -347,7 +351,7 @@ fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> 
         }
         Ok(target) => {
             let req = Request { target, action: spec.action };
-            if spec.confirm {
+            if spec.confirm || unmoved {
                 app.mode = Mode::Confirm(req);
                 None
             } else {

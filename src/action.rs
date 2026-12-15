@@ -13,7 +13,6 @@ pub enum Action {
     History(HistoryStep),
 }
 
-/// Menu groups, in menu order; the menu puts a separator between two groups.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
     Whole,
@@ -56,7 +55,6 @@ const fn spec(
 use Action::{History, MoveToDisplay, Place};
 use Group::{Displays, Halves, Quarters, Size, Thirds, Whole};
 
-/// In menu order.
 #[rustfmt::skip]
 pub const ACTIONS: [ActionSpec; 18] = [
     spec(Place(Placement::Center), "MoveToCenter", "center", "alt+cmd+c", Whole, "가운데"),

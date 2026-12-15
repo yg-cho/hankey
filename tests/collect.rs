@@ -125,6 +125,28 @@ fn sample_fills_summary_values() {
     assert!(snap.disks.iter().all(|d| !d.mount.starts_with("/System/Volumes")));
 }
 
+/// Write rate moves on every sample, including those that skip the volume list,
+/// and is a rate since the last sample, never the counter's lifetime total.
+#[test]
+fn disk_write_rate_updates_on_every_sample() {
+    let mut sampler = Sampler::new().expect("sampler");
+    let mut snap = Snapshot::default();
+    sampler.sample(&mut snap);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-rate-file");
+    for i in 1..=11 {
+        let mut file = std::fs::File::create(&path).expect("create file");
+        std::io::Write::write_all(&mut file, &vec![i as u8; 1 << 20]).expect("write file");
+        file.sync_all().expect("sync file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        sampler.sample(&mut snap);
+        let write = snap.disk_io.write;
+        assert!(write > 0, "sample {i}: no write rate after a synced 1 MB write");
+        assert!(write < 100_000_000_000, "sample {i}: {write} B/s is a lifetime total, not a rate");
+    }
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(snap.disks.first().map(|d| d.mount.as_str()), Some("/"));
+}
+
 #[test]
 fn other_users_processes_carry_no_detail() {
     if unsafe { libc::geteuid() } == 0 {

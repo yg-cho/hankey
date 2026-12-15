@@ -21,7 +21,7 @@ cargo build --release
 ./target/release/salpi
 ```
 
-- `--interval <ms>`: 요약 갱신 주기, 기본 1000, 최소 250. 프로세스 목록은 요약 2회마다 1회 갱신
+- `--interval <ms>`: 요약 갱신 주기, 기본 1000, 최소 250. 프로세스 목록은 요약 2회마다, 디스크 용량 · 볼륨 목록은 10회마다 1회 갱신
 - `--help`, `--version`
 
 ## 키

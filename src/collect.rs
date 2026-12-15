@@ -6,7 +6,7 @@ use std::ffi::{CStr, c_void};
 use std::time::{Duration, Instant};
 use std::{io, mem, ptr};
 
-use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{DiskRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -161,7 +161,8 @@ impl Sampler {
         })
     }
 
-    /// Summary values on every call, the process list on every second call.
+    /// Summary values and disk byte counters on every call, the process list on
+    /// every second call, the volume list and space on every tenth.
     pub fn sample(&mut self, snap: &mut Snapshot) {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last);
@@ -169,7 +170,17 @@ impl Sampler {
 
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        self.disks.refresh(true);
+        // Listing volumes costs about 40 ms (a CoreFoundation property query per
+        // mount) and space changes slowly. The IOKit byte counters are cheap.
+        if self.tick.is_multiple_of(10) {
+            self.disks.refresh(true);
+        } else {
+            for d in &mut self.disks {
+                if is_shown_disk(&d.mount_point().to_string_lossy()) {
+                    d.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
+                }
+            }
+        }
         self.nets.refresh(true);
 
         let load = System::load_average().map_or([0.0; 3], |l| [l.one, l.five, l.fifteen]);

@@ -20,6 +20,7 @@ use salpi::app::{Request, result_text};
 use salpi::bar::{self, ActionItem, Frozen, Level, MenuState, Row, Segment, TitleStyle};
 use salpi::collect::{Cadence, Sampler, Snapshot};
 use salpi::control;
+use salpi::readings::Readings;
 
 pub const CADENCE: Cadence = Cadence {
     process_list_every: 1,
@@ -28,16 +29,19 @@ pub const CADENCE: Cadence = Cadence {
 const CLOSED_TICK_SECS: f64 = 3.0;
 const OPEN_TICK_SECS: f64 = 1.0;
 const FULL_SAMPLE_EVERY_CLOSED_TICKS: u32 = 10;
+const SLOW_READINGS_EVERY_OPEN_TICKS: u32 = 10;
 pub const DEFAULTS: &str = "local.salpi-bar";
 
 struct State {
     sampler: Sampler,
+    readings: Readings,
     snap: Snapshot,
     menu: MenuState,
-    closed_ticks: u32,
+    ticks: u32,
     style: TitleStyle,
     title: Vec<Segment>,
     last_result: Option<String>,
+    rows: Vec<Row>,
     items: Vec<Retained<NSMenuItem>>,
     timer: Option<Retained<NSTimer>>,
 }
@@ -68,29 +72,34 @@ define_class!(
         fn tick(&self, _timer: &NSTimer) {
             let mut st = self.ivars().state.borrow_mut();
             let st = &mut *st;
-            match &st.menu {
-                MenuState::Closed => {
-                    st.closed_ticks += 1;
-                    if st.closed_ticks.is_multiple_of(FULL_SAMPLE_EVERY_CLOSED_TICKS) {
-                        st.sampler.sample(&mut st.snap);
-                    } else {
-                        st.sampler.sample_cpu_mem(&mut st.snap);
-                    }
+            st.ticks += 1;
+            match st.menu {
+                MenuState::Closed if !st.ticks.is_multiple_of(FULL_SAMPLE_EVERY_CLOSED_TICKS) => {
+                    st.sampler.sample_cpu_mem(&mut st.snap);
+                    st.readings.sample_split(&mut st.snap);
                 }
-                MenuState::Open(frozen) => {
-                    st.sampler.sample(&mut st.snap);
-                    let rows = bar::rows(
-                        &st.snap,
-                        frozen,
-                        st.last_result.as_deref(),
-                        self.detail_available(),
-                    );
+                MenuState::Closed => st.sample(true),
+                MenuState::Open(_) => {
+                    st.sample(st.ticks.is_multiple_of(SLOW_READINGS_EVERY_OPEN_TICKS));
+                }
+            }
+            if let MenuState::Open(frozen) = &st.menu {
+                let rows = bar::rows(
+                    &st.snap,
+                    frozen,
+                    st.last_result.as_deref(),
+                    self.detail_available(),
+                );
+                if bar::same_shape(&st.rows, &rows) {
                     for (item, row) in st.items.iter().zip(&rows) {
                         if let Some(title) = live_title(row) {
                             set_title_if_changed(item, title);
                         }
                     }
+                } else {
+                    st.items = self.rebuild_menu(&rows, st.style);
                 }
+                st.rows = rows;
             }
             self.show_title(st);
         }
@@ -145,7 +154,7 @@ define_class!(
             {
                 let mut st = self.ivars().state.borrow_mut();
                 let st = &mut *st;
-                st.sampler.sample(&mut st.snap);
+                st.sample(true);
                 let frozen = Frozen::pick(&st.snap);
                 let rows = bar::rows(
                     &st.snap,
@@ -154,7 +163,9 @@ define_class!(
                     self.detail_available(),
                 );
                 st.items = self.rebuild_menu(&rows, st.style);
+                st.rows = rows;
                 st.menu = MenuState::Open(frozen);
+                st.ticks = 0;
                 self.show_title(st);
             }
             self.restart_timer(OPEN_TICK_SECS);
@@ -165,12 +176,23 @@ define_class!(
             {
                 let mut st = self.ivars().state.borrow_mut();
                 st.menu = MenuState::Closed;
-                st.closed_ticks = 0;
+                st.ticks = 0;
             }
             self.restart_timer(CLOSED_TICK_SECS);
         }
     }
 );
+
+impl State {
+    /// `slow` adds the battery and network link, which change slowly.
+    fn sample(&mut self, slow: bool) {
+        self.sampler.sample(&mut self.snap);
+        self.readings.sample_split(&mut self.snap);
+        if slow {
+            self.readings.sample_slow(&mut self.snap);
+        }
+    }
+}
 
 impl RequestBox {
     fn new(mtm: MainThreadMarker, request: Request) -> Retained<Self> {
@@ -232,6 +254,12 @@ impl Controller {
                     Row::Summary(text) | Row::LastResult(text) => {
                         let item = self.item(text, None);
                         item.setEnabled(false);
+                        item
+                    }
+                    Row::Detail(text) => {
+                        let item = self.item(text, None);
+                        item.setEnabled(false);
+                        item.setIndentationLevel(1);
                         item
                     }
                     Row::Section(name) => {
@@ -316,7 +344,7 @@ impl Controller {
 
 fn live_title(row: &Row) -> Option<&str> {
     match row {
-        Row::Summary(text) | Row::Process { title: text, .. } => Some(text),
+        Row::Summary(text) | Row::Detail(text) | Row::Process { title: text, .. } => Some(text),
         _ => None,
     }
 }
@@ -409,6 +437,9 @@ pub fn run(
 
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
+    let mut readings = Readings::new();
+    readings.sample_split(&mut snap);
+    readings.sample_slow(&mut snap);
     let controller: Retained<Controller> = {
         let this = Controller::alloc(mtm).set_ivars(Ivars {
             status,
@@ -417,12 +448,14 @@ pub fn run(
             defaults,
             state: RefCell::new(State {
                 sampler,
+                readings,
                 snap,
                 menu: MenuState::Closed,
-                closed_ticks: 0,
+                ticks: 0,
                 style,
                 title: Vec::new(),
                 last_result: None,
+                rows: Vec::new(),
                 items: Vec::new(),
                 timer: None,
             }),

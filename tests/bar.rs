@@ -1,8 +1,12 @@
 use salpi::app::{Action, Request, Target};
+use std::net::Ipv4Addr;
+
 use salpi::bar::{
-    CPU_TOP, Frozen, GONE, Level, MEM_TOP, Row, STOPPED, Segment, TitleStyle, gauge, rows, title,
+    CPU_TOP, Frozen, GONE, Level, MEM_TOP, Row, STOPPED, Segment, TitleStyle, gauge, rows,
+    same_shape, summary, title,
 };
 use salpi::collect::{Cpu, Disk, Mem, NetRate, Pressure, Proc, ProcDetail, RunState, Snapshot};
+use salpi::readings::{Battery, CpuSplit, Link, LinkKind, MemSplit, PowerSource};
 
 const GB: u64 = 1 << 30;
 const MB: u64 = 1 << 20;
@@ -293,28 +297,14 @@ fn rows_lay_out_summary_sections_and_tail_in_order() {
     let frozen = Frozen::pick(&snap);
     let rows = rows(&snap, &frozen, Some("yes(16) 일시 정지 완료"), true);
 
-    let Row::Summary(cpu) = &rows[0] else {
-        panic!("first row {:?}", rows[0])
-    };
-    assert_eq!(cpu, "CPU  23%  ▇▇▁▁▁▁▁▁▁▁  부하 2.50 3.00 2.75");
+    let sep = summary(&snap).len();
+    assert_eq!(rows[..sep], summary(&snap));
+    assert_eq!(rows[sep], Row::Separator);
+    assert_eq!(rows[sep + 1], Row::Section(CPU_TOP));
+    assert_eq!(rows[sep + 7], Row::Section(MEM_TOP));
+    assert_eq!(rows[sep + 13], Row::Section(STOPPED));
     assert_eq!(
-        rows[1],
-        Row::Summary("메모리  81%  ▇▇▇▇▇▇▇▇▁▁  13.0 / 16.0 GB  압력 정상".to_string())
-    );
-    assert_eq!(
-        rows[2],
-        Row::Summary("디스크 / 45% 남음 55.0 GB, USB 10% 남음 9.0 GB".to_string())
-    );
-    assert_eq!(
-        rows[3],
-        Row::Summary("네트워크 받기 2.0 MB/s  보내기 512 B/s".to_string())
-    );
-    assert_eq!(rows[4], Row::Separator);
-    assert_eq!(rows[5], Row::Section(CPU_TOP));
-    assert_eq!(rows[11], Row::Section(MEM_TOP));
-    assert_eq!(rows[17], Row::Section(STOPPED));
-    assert_eq!(
-        rows[19..],
+        rows[sep + 15..],
         [
             Row::LastResult("최근 동작: yes(16) 일시 정지 완료".to_string()),
             Row::Separator,
@@ -331,6 +321,201 @@ fn rows_lay_out_summary_sections_and_tail_in_order() {
         processes_in(&rows, MEM_TOP)[0].1,
         format!("{:<18} {:>9}", "a", "800.0 MB")
     );
+}
+
+fn summary_texts(snap: &Snapshot) -> Vec<String> {
+    summary(snap)
+        .into_iter()
+        .map(|row| match row {
+            Row::Summary(t) => t,
+            Row::Detail(t) => format!("  {t}"),
+            other => panic!("not a summary row: {other:?}"),
+        })
+        .collect()
+}
+
+fn full() -> Snapshot {
+    let mut snap = snapshot(25.0, 13 * GB, Pressure::Warn, Vec::new());
+    snap.disks.truncate(1);
+    snap.cpu_split = Some(CpuSplit {
+        system: 8.0,
+        user: 17.125,
+        idle: 74.875,
+    });
+    snap.mem_split = Some(MemSplit {
+        app: 3 * GB + GB / 5,
+        wired: 6 * GB,
+        compressed: 5 * GB,
+    });
+    snap.battery = Some(Battery {
+        charge: Some(62.0),
+        source: Some(PowerSource::Adapter { charging: true }),
+        health: Some(100.0),
+        cycles: Some(57),
+        celsius: Some(30.12),
+    });
+    snap.link = Some(Link {
+        interface: "en0".to_string(),
+        kind: LinkKind::WiFi,
+        ipv4: Some(Ipv4Addr::new(10, 1, 2, 3)),
+    });
+    snap.net = NetRate {
+        rx: 8_400,
+        tx: 4_300,
+    };
+    snap
+}
+
+#[test]
+fn summary_shows_five_sections_with_one_fact_per_row() {
+    assert_eq!(
+        summary_texts(&full()),
+        [
+            "CPU: 25.1%  ▇▇▇▁▁▁▁▁▁▁",
+            "  시스템: 8.0%",
+            "  사용자: 17.1%",
+            "  대기: 74.9%",
+            "  부하: 2.50 3.00 2.75",
+            "메모리: 81.2%  ▇▇▇▇▇▇▇▇▁▁",
+            "  압력: 68.8% (주의)",
+            "  앱 메모리: 3.2 GB",
+            "  와이어드 메모리: 6.0 GB",
+            "  압축됨: 5.0 GB",
+            "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁",
+            "  48.3 GB / 107.4 GB",
+            "배터리: 62.0%  ▇▇▇▇▇▇▁▁▁▁",
+            "  전원 공급원: 전원 어댑터 (충전 중)",
+            "  성능 최대치: 100.0%",
+            "  사이클 수: 57",
+            "  온도: 30.1°C",
+            "네트워크: Wi-Fi",
+            "  로컬 IP: 10.1.2.3",
+            "  업로드: 4.3 kB/s",
+            "  다운로드: 8.4 kB/s",
+        ]
+    );
+}
+
+#[test]
+fn unreadable_facts_hide_their_rows_instead_of_showing_zero() {
+    let mut snap = full();
+    snap.cpu_split = None;
+    snap.mem_split = None;
+    snap.mem.pressure = Pressure::Unknown;
+    snap.battery = Some(Battery {
+        charge: None,
+        source: None,
+        health: None,
+        cycles: None,
+        celsius: None,
+    });
+    snap.link.as_mut().unwrap().ipv4 = None;
+    assert_eq!(
+        summary_texts(&snap),
+        [
+            "CPU: 25.0%  ▇▇▇▁▁▁▁▁▁▁",
+            "  부하: 2.50 3.00 2.75",
+            "메모리: 81.2%  ▇▇▇▇▇▇▇▇▁▁",
+            "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁",
+            "  48.3 GB / 107.4 GB",
+            "배터리",
+            "네트워크: Wi-Fi",
+            "  업로드: 4.3 kB/s",
+            "  다운로드: 8.4 kB/s",
+        ]
+    );
+}
+
+#[test]
+fn pressure_row_shows_whatever_part_is_known() {
+    let mut snap = full();
+    let pressure_row = |snap: &Snapshot| {
+        summary_texts(snap)
+            .into_iter()
+            .find(|t| t.starts_with("  압력"))
+    };
+    snap.mem.pressure = Pressure::Unknown;
+    assert_eq!(pressure_row(&snap).as_deref(), Some("  압력: 68.8%"));
+    snap.mem_split = None;
+    snap.mem.pressure = Pressure::Critical;
+    assert_eq!(pressure_row(&snap).as_deref(), Some("  압력: 위험"));
+}
+
+#[test]
+fn no_battery_is_one_row() {
+    let mut snap = full();
+    snap.battery = None;
+    let texts = summary_texts(&snap);
+    let at = texts.iter().position(|t| t.starts_with("배터리")).unwrap();
+    assert_eq!(texts[at], "배터리: 설치되지 않음");
+    assert_eq!(texts[at + 1], "네트워크: Wi-Fi");
+}
+
+#[test]
+fn network_heading_names_the_link_or_says_none() {
+    let mut snap = full();
+    let heading = |snap: &Snapshot| {
+        summary_texts(snap)
+            .into_iter()
+            .find(|t| t.starts_with("네트워크"))
+            .unwrap()
+    };
+    snap.link.as_mut().unwrap().kind = LinkKind::Ethernet;
+    assert_eq!(heading(&snap), "네트워크: 이더넷");
+    snap.link.as_mut().unwrap().kind = LinkKind::Other;
+    assert_eq!(heading(&snap), "네트워크: en0");
+    snap.link = None;
+    assert_eq!(heading(&snap), "네트워크: 연결 없음");
+    let texts = summary_texts(&snap);
+    assert!(!texts.iter().any(|t| t.contains("로컬 IP")));
+    assert!(texts.contains(&"  다운로드: 8.4 kB/s".to_string()));
+}
+
+#[test]
+fn power_source_says_battery_or_adapter_and_charging() {
+    let source_row = |source| {
+        let mut snap = full();
+        snap.battery.as_mut().unwrap().source = Some(source);
+        summary_texts(&snap)
+            .into_iter()
+            .find(|t| t.contains("전원 공급원"))
+            .unwrap()
+    };
+    assert_eq!(source_row(PowerSource::Battery), "  전원 공급원: 배터리");
+    assert_eq!(
+        source_row(PowerSource::Adapter { charging: false }),
+        "  전원 공급원: 전원 어댑터"
+    );
+}
+
+#[test]
+fn several_volumes_get_one_named_row_each() {
+    let texts = summary_texts(&busy());
+    let at = texts
+        .iter()
+        .position(|t| t.starts_with("저장 용량"))
+        .unwrap();
+    assert_eq!(texts[at], "저장 용량: 45.0%  ▇▇▇▇▇▁▁▁▁▁");
+    assert_eq!(texts[at + 1], "  /: 48.3 GB / 107.4 GB");
+    assert_eq!(texts[at + 2], "  USB: 1.1 GB / 10.7 GB");
+}
+
+#[test]
+fn same_shape_detects_a_row_appearing_while_the_menu_is_open() {
+    let snap = full();
+    let frozen = Frozen::pick(&busy());
+    let before = rows(&snap, &frozen, None, true);
+
+    let mut changed = snap.clone();
+    changed.net.rx = 9_999_999;
+    assert!(same_shape(&before, &rows(&changed, &frozen, None, true)));
+
+    changed.link.as_mut().unwrap().ipv4 = None;
+    assert!(!same_shape(&before, &rows(&changed, &frozen, None, true)));
+
+    let mut other = frozen.clone();
+    other.cpu_top[0] = target(99, "other");
+    assert!(!same_shape(&before, &rows(&snap, &other, None, true)));
 }
 
 #[test]

@@ -1,6 +1,7 @@
 use crate::app::{Action, Request, Target};
-use crate::collect::{Pressure, Proc, ProcDetail, RunState, Snapshot};
-use crate::format::{bytes, percent, rate, used_of};
+use crate::collect::{Disk, Pressure, Proc, ProcDetail, RunState, Snapshot};
+use crate::format::{bytes, percent, percent1, ratio, si_bytes, si_rate};
+use crate::readings::{Battery, LinkKind, PowerSource};
 
 pub const TOP: usize = 5;
 const GAUGE_CELLS: usize = 10;
@@ -79,6 +80,7 @@ pub struct ActionItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     Summary(String),
+    Detail(String),
     Section(&'static str),
     Process {
         target: Target,
@@ -226,7 +228,7 @@ pub fn rows(
     last_result: Option<&str>,
     detail_available: bool,
 ) -> Vec<Row> {
-    let mut rows: Vec<Row> = summary(snap).into_iter().map(Row::Summary).collect();
+    let mut rows = summary(snap);
     rows.push(Row::Separator);
     section(
         &mut rows,
@@ -266,45 +268,133 @@ pub fn rows(
     rows
 }
 
-fn summary(snap: &Snapshot) -> [String; 4] {
+/// Five sections, each a heading row and its indented detail rows.
+pub fn summary(snap: &Snapshot) -> Vec<Row> {
+    let mut rows = Vec::new();
+    cpu_section(&mut rows, snap);
+    mem_section(&mut rows, snap);
+    storage_section(&mut rows, snap);
+    battery_section(&mut rows, snap.battery.as_ref());
+    link_section(&mut rows, snap);
+    rows
+}
+
+fn heading(label: &str, percent: Option<f64>) -> Row {
+    Row::Summary(match percent {
+        Some(p) => format!(
+            "{label}: {}  {}",
+            percent1(p),
+            gauge(p / 100.0, GAUGE_CELLS)
+        ),
+        None => label.to_string(),
+    })
+}
+
+fn detail(label: &str, value: impl std::fmt::Display) -> Row {
+    Row::Detail(format!("{label}: {value}"))
+}
+
+fn cpu_section(rows: &mut Vec<Row>, snap: &Snapshot) {
+    let split = snap.cpu_split;
+    let busy = split.map_or(f64::from(snap.cpu.total), |s| s.busy());
+    rows.push(heading("CPU", Some(busy.clamp(0.0, 100.0))));
+    if let Some(s) = split {
+        rows.push(detail("시스템", percent1(s.system)));
+        rows.push(detail("사용자", percent1(s.user)));
+        rows.push(detail("대기", percent1(s.idle)));
+    }
     let [one, five, fifteen] = snap.cpu.load;
-    let cpu = cpu_percent(snap);
+    rows.push(detail("부하", format!("{one:.2} {five:.2} {fifteen:.2}")));
+}
+
+fn mem_section(rows: &mut Vec<Row>, snap: &Snapshot) {
     let m = &snap.mem;
-    let mem = percent(m.used, m.total);
-    let disks = if snap.disks.is_empty() {
-        "-".to_string()
-    } else {
-        snap.disks
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} {}% 남음 {}",
-                    d.name(),
-                    percent(d.total.saturating_sub(d.available), d.total),
-                    bytes(d.available)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+    rows.push(heading("메모리", ratio(m.used, m.total)));
+    let pressure_percent = snap.mem_split.and_then(|s| s.pressure_percent(m.total));
+    let level = (m.pressure != Pressure::Unknown).then(|| m.pressure.label());
+    match (pressure_percent, level) {
+        (Some(p), Some(l)) => rows.push(detail("압력", format!("{} ({l})", percent1(p)))),
+        (Some(p), None) => rows.push(detail("압력", percent1(p))),
+        (None, Some(l)) => rows.push(detail("압력", l)),
+        (None, None) => {}
+    }
+    if let Some(s) = snap.mem_split {
+        rows.push(detail("앱 메모리", bytes(s.app)));
+        rows.push(detail("와이어드 메모리", bytes(s.wired)));
+        rows.push(detail("압축됨", bytes(s.compressed)));
+    }
+}
+
+fn storage_section(rows: &mut Vec<Row>, snap: &Snapshot) {
+    let Some(first) = snap.disks.first() else {
+        return;
     };
-    [
-        format!(
-            "CPU {cpu:>3}%  {}  부하 {one:.2} {five:.2} {fifteen:.2}",
-            gauge(cpu as f64 / 100.0, GAUGE_CELLS)
-        ),
-        format!(
-            "메모리 {mem:>3}%  {}  {}  압력 {}",
-            gauge(mem as f64 / 100.0, GAUGE_CELLS),
-            used_of(m.used, m.total),
-            m.pressure.label()
-        ),
-        format!("디스크 {disks}"),
-        format!(
-            "네트워크 받기 {}  보내기 {}",
-            rate(snap.net.rx),
-            rate(snap.net.tx)
-        ),
-    ]
+    let used = |d: &Disk| d.total.saturating_sub(d.available);
+    rows.push(heading("저장 용량", ratio(used(first), first.total)));
+    let named = snap.disks.len() > 1;
+    for d in &snap.disks {
+        let amount = format!("{} / {}", si_bytes(used(d)), si_bytes(d.total));
+        rows.push(Row::Detail(if named {
+            format!("{}: {amount}", d.name())
+        } else {
+            amount
+        }));
+    }
+}
+
+fn battery_section(rows: &mut Vec<Row>, battery: Option<&Battery>) {
+    let Some(b) = battery else {
+        rows.push(Row::Summary("배터리: 설치되지 않음".to_string()));
+        return;
+    };
+    rows.push(heading("배터리", b.charge));
+    if let Some(source) = b.source {
+        rows.push(detail("전원 공급원", power_source(source)));
+    }
+    if let Some(h) = b.health {
+        rows.push(detail("성능 최대치", percent1(h)));
+    }
+    if let Some(c) = b.cycles {
+        rows.push(detail("사이클 수", c));
+    }
+    if let Some(t) = b.celsius {
+        rows.push(detail("온도", format!("{t:.1}°C")));
+    }
+}
+
+fn power_source(source: PowerSource) -> &'static str {
+    match source {
+        PowerSource::Adapter { charging: true } => "전원 어댑터 (충전 중)",
+        PowerSource::Adapter { charging: false } => "전원 어댑터",
+        PowerSource::Battery => "배터리",
+    }
+}
+
+fn link_section(rows: &mut Vec<Row>, snap: &Snapshot) {
+    let kind = match &snap.link {
+        None => "연결 없음",
+        Some(l) => match l.kind {
+            LinkKind::WiFi => "Wi-Fi",
+            LinkKind::Ethernet => "이더넷",
+            LinkKind::Other => &l.interface,
+        },
+    };
+    rows.push(Row::Summary(format!("네트워크: {kind}")));
+    if let Some(ip) = snap.link.as_ref().and_then(|l| l.ipv4) {
+        rows.push(detail("로컬 IP", ip));
+    }
+    rows.push(detail("업로드", si_rate(snap.net.tx)));
+    rows.push(detail("다운로드", si_rate(snap.net.rx)));
+}
+
+/// Whether `b` can reuse the menu items built for `a`: same kinds of rows
+/// in the same places, and the same process behind each process row.
+pub fn same_shape(a: &[Row], b: &[Row]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|pair| match pair {
+            (Row::Process { target: x, .. }, Row::Process { target: y, .. }) => x == y,
+            (x, y) => std::mem::discriminant(x) == std::mem::discriminant(y),
+        })
 }
 
 fn cpu_value(d: &ProcDetail) -> String {

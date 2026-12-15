@@ -5,6 +5,8 @@ use std::{io, mem, ptr};
 
 use sysinfo::{DiskRefreshKind, Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 
+use crate::readings::{Battery, CpuSplit, Link, MemSplit};
+
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub cpu: Cpu,
@@ -13,6 +15,13 @@ pub struct Snapshot {
     pub disk_io: IoRate,
     pub net: NetRate,
     pub procs: Vec<Proc>,
+    /// Filled by `readings::Readings`, which only the menu bar form runs.
+    pub cpu_split: Option<CpuSplit>,
+    pub mem_split: Option<MemSplit>,
+    /// `None` means no battery is installed.
+    pub battery: Option<Battery>,
+    /// `None` means there is no default route.
+    pub link: Option<Link>,
 }
 
 #[derive(Debug, Clone, Default)]

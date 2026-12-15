@@ -1,4 +1,4 @@
-use salpi::format::{bytes, percent, rate, used_of};
+use salpi::format::{bytes, percent, percent1, rate, ratio, si_bytes, si_rate, used_of};
 use salpi::history::{LEN, Ring};
 
 #[test]
@@ -76,4 +76,35 @@ fn used_of_shares_the_total_unit() {
     assert_eq!(used_of(512 * 1024 * 1024, 2 * gb), "0.5 / 2.0 GB");
     assert_eq!(used_of(0, 0), "0 / 0 B");
     assert_eq!(used_of(100, 1000), "100 / 1000 B");
+}
+
+#[test]
+fn si_bytes_scale_by_1000_like_finder() {
+    assert_eq!(si_bytes(999), "999 B");
+    assert_eq!(si_bytes(1_000), "1.0 kB");
+    assert_eq!(si_bytes(459_400_000_000), "459.4 GB");
+    assert_eq!(si_bytes(494_384_795_648), "494.4 GB");
+    assert_eq!(si_bytes(2_000_000_000_000), "2.0 TB");
+}
+
+#[test]
+fn si_rate_uses_kilobytes_then_megabytes() {
+    assert_eq!(si_rate(0), "0.0 kB/s");
+    assert_eq!(si_rate(4_300), "4.3 kB/s");
+    assert_eq!(si_rate(999_949), "999.9 kB/s");
+    assert_eq!(si_rate(1_000_000), "1.0 MB/s");
+    assert_eq!(si_rate(1_250_000), "1.2 MB/s");
+}
+
+#[test]
+fn percent1_keeps_one_decimal() {
+    assert_eq!(percent1(25.06), "25.1%");
+    assert_eq!(percent1(0.0), "0.0%");
+    assert_eq!(percent1(100.0), "100.0%");
+}
+
+#[test]
+fn ratio_is_absent_for_an_empty_total() {
+    assert_eq!(ratio(1, 4), Some(25.0));
+    assert_eq!(ratio(1, 0), None);
 }

@@ -76,6 +76,7 @@ fn snapshot() -> Snapshot {
                 readable: None,
             },
         ],
+        ..Snapshot::default()
     }
 }
 

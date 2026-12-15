@@ -4,8 +4,13 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use salpi::app::{Action, Request, Target};
-use salpi::collect::{RunState, Sampler, Snapshot};
+use salpi::collect::{Cadence, RunState, Sampler, Snapshot};
 use salpi::control::{ControlError, apply, check_pid};
+
+const TERMINAL: Cadence = Cadence {
+    process_list_every: 2,
+    volume_list_every: 10,
+};
 
 struct SleepChild(Child);
 
@@ -75,7 +80,7 @@ fn wait_for_state(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32, want: Ru
 fn suspend_resume_then_terminate_a_child() {
     let mut child = SleepChild::spawn();
     let pid = child.pid();
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     let target = target_of(&mut sampler, &mut snap, pid);
     assert_eq!(target.name, "sleep");
@@ -103,7 +108,7 @@ fn suspend_resume_then_terminate_a_child() {
 fn request_with_other_start_time_is_refused_and_child_lives() {
     let mut child = SleepChild::spawn();
     let pid = child.pid();
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     let mut target = target_of(&mut sampler, &mut snap, pid);
     target.start_time -= 1;
@@ -122,7 +127,7 @@ fn request_with_other_start_time_is_refused_and_child_lives() {
 fn kill_ends_a_child_with_sigkill() {
     let mut child = SleepChild::spawn();
     let pid = child.pid();
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     let target = target_of(&mut sampler, &mut snap, pid);
 

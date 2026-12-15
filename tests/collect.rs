@@ -1,7 +1,12 @@
 use std::time::Duration;
 
 use salpi::collect::{
-    Pressure, RunState, Sampler, Snapshot, is_counted_interface, is_shown_disk, per_second,
+    Cadence, Pressure, RunState, Sampler, Snapshot, is_counted_interface, is_shown_disk, per_second,
+};
+
+const TERMINAL: Cadence = Cadence {
+    process_list_every: 2,
+    volume_list_every: 10,
 };
 
 #[test]
@@ -49,7 +54,7 @@ fn only_en_interfaces_are_counted() {
 
 #[test]
 fn sample_includes_own_process_with_details() {
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
 
@@ -89,7 +94,7 @@ fn process_memory_is_physical_footprint() {
             .sum::<u64>();
         std::hint::black_box(sum);
     };
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
 
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("footprint-file");
@@ -131,7 +136,7 @@ fn process_memory_is_physical_footprint() {
 
 #[test]
 fn sample_fills_summary_values() {
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
 
@@ -150,7 +155,7 @@ fn sample_fills_summary_values() {
 
 #[test]
 fn disk_write_rate_updates_on_every_sample() {
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-rate-file");
@@ -179,7 +184,7 @@ fn other_users_processes_carry_no_detail() {
     if unsafe { libc::geteuid() } == 0 {
         return;
     }
-    let mut sampler = Sampler::new().expect("sampler");
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
     let mut snap = Snapshot::default();
     sampler.sample(&mut snap);
 
@@ -190,4 +195,35 @@ fn other_users_processes_carry_no_detail() {
         .expect("launchd listed");
     assert!(!launchd.name.is_empty());
     assert_eq!(launchd.readable, None);
+}
+
+#[test]
+fn process_list_refreshes_at_the_callers_cadence() {
+    let mut sampler = Sampler::new(Cadence {
+        process_list_every: 3,
+        volume_list_every: 100,
+    })
+    .expect("sampler");
+    let mut snap = Snapshot::default();
+    let refreshed: Vec<bool> = (0..7)
+        .map(|_| {
+            snap.procs.clear();
+            sampler.sample(&mut snap);
+            !snap.procs.is_empty()
+        })
+        .collect();
+    assert_eq!(refreshed, [true, false, false, true, false, false, true]);
+}
+
+#[test]
+fn cpu_mem_sample_leaves_lists_and_rates_alone() {
+    let mut sampler = Sampler::new(TERMINAL).expect("sampler");
+    let mut snap = Snapshot::default();
+    sampler.sample_cpu_mem(&mut snap);
+
+    assert!(!snap.cpu.cores.is_empty());
+    assert!(snap.mem.total > 0 && snap.mem.used <= snap.mem.total);
+    assert_ne!(snap.mem.pressure, Pressure::Unknown);
+    assert!(snap.procs.is_empty());
+    assert!(snap.disks.is_empty());
 }

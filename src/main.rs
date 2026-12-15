@@ -5,13 +5,17 @@ use std::{env, io};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use salpi::app::{self, App, Effect, Key};
-use salpi::collect::{Sampler, Snapshot};
+use salpi::collect::{Cadence, Sampler, Snapshot};
 use salpi::control;
 use salpi::history::History;
 use salpi::ui;
 
 const DEFAULT_INTERVAL_MS: u64 = 1000;
 const MIN_INTERVAL_MS: u64 = 250;
+const CADENCE: Cadence = Cadence {
+    process_list_every: 2,
+    volume_list_every: 10,
+};
 
 const USAGE: &str = "salpi — 맥북 리소스 모니터
 
@@ -130,7 +134,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let sampler = match Sampler::new() {
+    let sampler = match Sampler::new(CADENCE) {
         Ok(sampler) => sampler,
         Err(e) => {
             eprintln!("salpi: 시스템 정보를 읽을 수 없습니다: {e}");

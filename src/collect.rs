@@ -128,8 +128,11 @@ pub fn per_second(bytes: u64, elapsed: Duration) -> u64 {
     (bytes as f64 / secs).round() as u64
 }
 
-const VOLUME_LIST_EVERY_TICKS: u64 = 10;
-const PROCESS_LIST_EVERY_TICKS: u64 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cadence {
+    pub process_list_every: u32,
+    pub volume_list_every: u32,
+}
 
 pub struct Sampler {
     sys: System,
@@ -138,10 +141,11 @@ pub struct Sampler {
     users: HashMap<u32, String>,
     last: Instant,
     tick: u64,
+    cadence: Cadence,
 }
 
 impl Sampler {
-    pub fn new() -> io::Result<Self> {
+    pub fn new(cadence: Cadence) -> io::Result<Self> {
         let err = |e: sysinfo::Error| io::Error::other(e.to_string());
         Ok(Self {
             sys: System::new().map_err(err)?,
@@ -150,29 +154,13 @@ impl Sampler {
             users: HashMap::new(),
             last: Instant::now(),
             tick: 0,
+            cadence,
         })
     }
 
-    pub fn sample(&mut self, snap: &mut Snapshot) {
-        let now = Instant::now();
-        let elapsed = now.duration_since(self.last);
-        self.last = now;
-
+    pub fn sample_cpu_mem(&mut self, snap: &mut Snapshot) {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
-        // Listing volumes costs about 40 ms (a CoreFoundation property query per
-        // mount) and space changes slowly. The IOKit byte counters are cheap.
-        if self.tick.is_multiple_of(VOLUME_LIST_EVERY_TICKS) {
-            self.disks.refresh(true);
-        } else {
-            for d in &mut self.disks {
-                if is_shown_disk(&d.mount_point().to_string_lossy()) {
-                    d.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
-                }
-            }
-        }
-        self.nets.refresh(true);
-
         let load = System::load_average().map_or([0.0; 3], |l| [l.one, l.five, l.fifteen]);
         snap.cpu = Cpu {
             total: self.sys.global_cpu_usage(),
@@ -186,6 +174,29 @@ impl Sampler {
             swap_total: self.sys.total_swap(),
             pressure: memory_pressure(),
         };
+    }
+
+    pub fn sample(&mut self, snap: &mut Snapshot) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last);
+        self.last = now;
+
+        self.sample_cpu_mem(snap);
+        // Listing volumes costs about 40 ms (a CoreFoundation property query per
+        // mount) and space changes slowly. The IOKit byte counters are cheap.
+        if self
+            .tick
+            .is_multiple_of(self.cadence.volume_list_every.into())
+        {
+            self.disks.refresh(true);
+        } else {
+            for d in &mut self.disks {
+                if is_shown_disk(&d.mount_point().to_string_lossy()) {
+                    d.refresh_specifics(DiskRefreshKind::nothing().with_io_usage());
+                }
+            }
+        }
+        self.nets.refresh(true);
 
         snap.disks.clear();
         let (mut read, mut write) = (0, 0);
@@ -222,7 +233,10 @@ impl Sampler {
             tx: per_second(tx, elapsed),
         };
 
-        if self.tick.is_multiple_of(PROCESS_LIST_EVERY_TICKS) {
+        if self
+            .tick
+            .is_multiple_of(self.cadence.process_list_every.into())
+        {
             self.refresh_processes(snap);
         }
         self.tick += 1;

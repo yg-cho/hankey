@@ -1,0 +1,248 @@
+#!/bin/bash
+# Drives the real salpi-bar binary through the Accessibility API. It reads and presses
+# only the status item and menu of the salpi-bar process it starts, and signals only the
+# `yes` processes it starts: every press first checks that the item's own title names
+# one of their pids.
+#
+# usage: verify-bar.sh <path-to-salpi-bar>
+# needs: swiftc (Xcode or Command Line Tools), Accessibility permission for this shell
+set -u
+BIN=${1:?path to salpi-bar binary}
+HERE=$(cd "$(dirname "$0")" && pwd)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/salpi-bar-verify.XXXXXX")
+AX=$TMP/bar-ax
+CPU_TOP="CPU 상위"
+STOPPED="일시 정지됨"
+checks=0
+failed=0
+pass() { echo "PASS  $1"; checks=$((checks + 1)); }
+bad() { echo "FAIL  $1"; failed=$((failed + 1)); checks=$((checks + 1)); }
+check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else bad "$name"; fi; }
+
+BAR=""
+Y1=""
+Y2=""
+cleanup() {
+  if [ -n "$BAR" ]; then "$AX" close "$BAR" >/dev/null 2>&1; fi
+  for p in $Y1 $Y2; do
+    kill -CONT "$p" 2>/dev/null
+    kill "$p" 2>/dev/null
+  done
+  if [ -n "$BAR" ]; then kill "$BAR" 2>/dev/null; fi
+  wait 2>/dev/null
+  rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+if ! swiftc -O "$HERE/bar-ax.swift" -o "$AX" 2>"$TMP/swiftc.log"; then
+  cat "$TMP/swiftc.log"
+  echo "RESULT: some checks FAILED (Accessibility helper did not build)"
+  exit 1
+fi
+
+open_menu() { "$AX" open "$BAR"; }
+close_menu() { "$AX" close "$BAR" >/dev/null 2>&1; }
+is_open() { "$AX" is-open "$BAR"; }
+menu_closed() { # up to 2 s
+  for _ in $(seq 20); do
+    is_open || return 0
+    sleep 0.1
+  done
+  return 1
+}
+read_rows() { "$AX" rows "$BAR" >"$TMP/$1"; }
+in_section() { grep -q "^proc	$2	$3	" "$TMP/$1"; } # <rows-file> <section> <pid>
+procs_of() { grep '^proc' "$TMP/$1" | cut -f2,3,5; }
+titles_match_targets() { # every process row title starts with the name its submenu acts on
+  local kind section pid title name
+  while IFS=$'\t' read -r kind section pid title name; do
+    [ "$kind" = proc ] || continue
+    name=${name:0:17}
+    [ -n "$name" ] && [ "${title:0:${#name}}" = "$name" ] || return 1
+  done <"$TMP/$1"
+}
+state() { ps -o state= -p "$1" 2>/dev/null | cut -c1; }
+wait_state() { # <pid> <T|R>: up to 3 s
+  for _ in $(seq 30); do
+    [ "$(state "$1")" = "$2" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+ended() { local s; s=$(state "$1"); [ -z "$s" ] || [ "$s" = Z ]; }
+status=""
+reap() { # <pid>: waits up to 3 s for the process to end, sets $status
+  for _ in $(seq 30); do
+    ended "$1" && break
+    sleep 0.1
+  done
+  if ended "$1"; then
+    wait "$1"
+    status=$?
+  else
+    status=running
+  fi
+}
+
+# press_in <section> <owned-pid> <title> [<confirm-title>]: opens the menu, presses the
+# item if <owned-pid> has a row in <section>, retries when the menu closes first.
+press_in() {
+  local section=$1 pid=$2
+  shift 2
+  for _ in 1 2 3 4 5; do
+    if open_menu && read_rows press.txt && in_section press.txt "$section" "$pid"; then
+      if "$AX" press "$BAR" "$pid" "$section" "$@" >"$TMP/pressed.txt"; then
+        echo "      pressed: $(cat "$TMP/pressed.txt")"
+        return 0
+      fi
+    fi
+    close_menu
+    sleep 1
+  done
+  return 1
+}
+
+"$BIN" 2>"$TMP/bar.log" &
+BAR=$!
+echo "salpi-bar pid $BAR"
+
+echo "== status item title"
+title=""
+for _ in $(seq 50); do
+  title=$("$AX" title "$BAR" 2>/dev/null) && [ -n "$title" ] && break
+  sleep 0.1
+done
+plain=$(printf '%s' "$title" | LC_ALL=C sed $'s/\xe2\x80\x87/ /g')
+echo "      title: '$title'"
+check "status item of pid $BAR shows 'CPU n%  MEM n%'" \
+  grep -Eq '^!?CPU ( [0-9]|[1-9][0-9]|100)%  MEM ( [0-9]|[1-9][0-9]|100)%$' <<<"$plain"
+for _ in 1 2 3; do
+  before=$(sysctl -n kern.memorystatus_vm_pressure_level)
+  title=$("$AX" title "$BAR")
+  after=$(sysctl -n kern.memorystatus_vm_pressure_level)
+  [ "$before" = "$after" ] && break
+done
+if [ "$before" -ge 2 ]; then first="!"; else first="C"; fi
+check "title starts with '$first' at memory pressure level $before" test "${title:0:1}" = "$first"
+check "salpi-bar has no windows" test "$("$AX" windows "$BAR")" = 0
+
+echo "== menu sections"
+open_menu
+read_rows open.txt
+close_menu
+check "menu closes on request" menu_closed
+for word in "CPU " "메모리 " "디스크 " "네트워크 "; do
+  check "summary row starting with '$word'" grep -q "^summary	$word" "$TMP/open.txt"
+done
+check "CPU summary has a 10-cell gauge" grep -Eq '^summary	CPU .*[▇▁]{10}' "$TMP/open.txt"
+check "section $CPU_TOP has 5 process rows" test "$(grep -c "^proc	$CPU_TOP	" "$TMP/open.txt")" = 5
+check "section 메모리 상위 has 5 process rows" test "$(grep -c '^proc	메모리 상위	' "$TMP/open.txt")" = 5
+check "no $STOPPED section while nothing of ours is stopped" \
+  test "$(grep -c "^section	$STOPPED" "$TMP/open.txt")" = 0
+check "last item is 종료" test "$(tail -1 "$TMP/open.txt")" = "item	종료"
+if [ -x "$(dirname "$BIN")/salpi" ]; then
+  check "detail item shown when salpi sits next to salpi-bar" grep -q "^item	터미널에서 자세히 보기" "$TMP/open.txt"
+else
+  check "detail item hidden without salpi next to salpi-bar" \
+    test "$(grep -c "터미널에서 자세히 보기" "$TMP/open.txt")" = 0
+fi
+
+echo "== suspend, resume and terminate a burner through the menu"
+yes >/dev/null &
+Y1=$!
+echo "      burner 1 pid $Y1"
+shown=1
+for _ in $(seq 10); do
+  open_menu && read_rows top.txt
+  close_menu
+  if in_section top.txt "$CPU_TOP" "$Y1"; then shown=0; break; fi
+  sleep 1
+done
+check "burner 1 appears in $CPU_TOP" test $shown = 0
+
+press_in "$CPU_TOP" "$Y1" "일시 정지 · yes ($Y1)"
+check "suspend from $CPU_TOP stops burner 1 (state T)" wait_state "$Y1" T
+check "menu closed after the press" menu_closed
+close_menu
+
+press_in "$STOPPED" "$Y1" "재개 · yes ($Y1)"
+check "$STOPPED listed burner 1 and resume ran it again (state R)" wait_state "$Y1" R
+check "that menu showed the suspend result" grep -q "^summary	최근 동작: yes($Y1) 일시 정지 완료" "$TMP/press.txt"
+close_menu
+
+press_in "$CPU_TOP" "$Y1" "종료 요청 · yes ($Y1)"
+sleep 0.5
+check "pressing 종료 요청 alone sends nothing (burner 1 still running)" test "$(state "$Y1")" = R
+close_menu
+press_in "$CPU_TOP" "$Y1" "종료 요청 · yes ($Y1)" "yes ($Y1) 종료 요청 확인"
+reap "$Y1"
+check "confirming 종료 요청 ends burner 1 with status 143 (got $status)" test "$status" = 143
+Y1=""
+close_menu
+
+echo "== rows stay frozen while the menu is open"
+frozen_checked=1
+for attempt in 1 2 3 4 5 6; do
+  open_menu || continue
+  read_rows frozen-1.txt
+  yes >/dev/null &
+  Y2=$!
+  changed=1
+  for _ in $(seq 16); do
+    read_rows frozen-2.txt
+    if ! cmp -s "$TMP/frozen-1.txt" "$TMP/frozen-2.txt"; then changed=0; break; fi
+    sleep 0.1
+  done
+  still_open=1
+  is_open && still_open=0
+  close_menu
+  if [ $changed = 0 ] && [ $still_open = 0 ]; then
+    echo "      attempt $attempt: values updated while the menu stayed open"
+    frozen_checked=0
+    break
+  fi
+  echo "      attempt $attempt: menu closed before a 1 s tick, retrying"
+  kill "$Y2" 2>/dev/null
+  wait "$Y2" 2>/dev/null
+  Y2=""
+  sleep 1
+done
+check "a tick updated row values while the menu was open" test $frozen_checked = 0
+check "process rows kept members and order after burner 2 started" \
+  diff <(procs_of frozen-1.txt) <(procs_of frozen-2.txt)
+check "each row title names the process its submenu acts on" titles_match_targets frozen-2.txt
+check "burner 2 did not join the open menu" test "$(grep -c "	${Y2:-none}	" "$TMP/frozen-2.txt")" = 0
+
+echo "== force kill a second burner through the menu"
+sleep 1
+press_in "$CPU_TOP" "$Y2" "강제 종료 · yes ($Y2)" "yes ($Y2) 강제 종료 확인"
+reap "$Y2"
+check "reopened menu listed burner 2, confirming 강제 종료 ends it with status 137 (got $status)" \
+  test "$status" = 137
+Y2=""
+close_menu
+
+echo "== quit"
+check "menu is closed" menu_closed
+check "salpi-bar is still running" kill -0 "$BAR"
+status=running
+for _ in 1 2 3; do
+  if open_menu && "$AX" quit "$BAR"; then
+    reap "$BAR"
+    break
+  fi
+  close_menu
+  sleep 1
+done
+check "종료 item quits salpi-bar with status 0 (got $status)" test "$status" = 0
+[ "$status" = 0 ] && BAR=""
+
+echo
+if [ $failed = 0 ]; then
+  echo "$checks checks, all passed"
+  echo "RESULT: all checks passed"
+else
+  echo "$checks checks, $failed failed"
+  echo "RESULT: some checks FAILED"
+  exit 1
+fi

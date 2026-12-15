@@ -224,6 +224,8 @@ pub fn listen<'a>(
     };
     let _handler = Handler::install(target, &mut listener).map_err(HotkeyError::Handler)?;
 
+    // Carbon delivers hotkey events only to a process that pulls window server events;
+    // a bare CFRunLoop never sees them.
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     app.run();

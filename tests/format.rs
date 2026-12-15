@@ -1,4 +1,4 @@
-use salpi::format::{bytes, percent, rate};
+use salpi::format::{bytes, percent, rate, used_of};
 use salpi::history::{LEN, Ring};
 
 #[test]
@@ -43,7 +43,7 @@ fn ring_keeps_insertion_order_before_full() {
     }
     assert_eq!(ring.len(), 3);
     assert_eq!(ring.iter().collect::<Vec<_>>(), vec![3, 1, 4]);
-    assert_eq!(ring.iter().rev().next(), Some(4));
+    assert_eq!(ring.iter().next_back(), Some(4));
 }
 
 #[test]
@@ -67,4 +67,13 @@ fn ring_exactly_full_is_in_order() {
         ring.push(v);
     }
     assert_eq!(ring.iter().collect::<Vec<_>>(), (0..60).collect::<Vec<_>>());
+}
+
+#[test]
+fn used_of_shares_the_total_unit() {
+    let gb = 1024u64.pow(3);
+    assert_eq!(used_of(250 * gb, 500 * gb), "250.0 / 500.0 GB");
+    assert_eq!(used_of(512 * 1024 * 1024, 2 * gb), "0.5 / 2.0 GB");
+    assert_eq!(used_of(0, 0), "0 / 0 B");
+    assert_eq!(used_of(100, 1000), "100 / 1000 B");
 }

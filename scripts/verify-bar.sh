@@ -164,10 +164,51 @@ open_menu
 read_rows open.txt
 close_menu
 check "menu closes on request" menu_closed
-for word in "CPU " "메모리 " "디스크 " "네트워크 "; do
-  check "summary row starting with '$word'" grep -q "^summary	$word" "$TMP/open.txt"
+for word in "CPU: " "메모리: " "저장 용량: " "배터리" "네트워크: "; do
+  check "summary heading starting with '$word'" grep -q "^summary	$word" "$TMP/open.txt"
 done
-check "CPU summary has a 10-cell gauge" grep -Eq '^summary	CPU .*[▇▁]{10}' "$TMP/open.txt"
+check "CPU heading has a 10-cell gauge" grep -Eq '^summary	CPU: [0-9]+\.[0-9]%  [▇▁]{10}$' "$TMP/open.txt"
+check "no summary row shows a zero percent or 0.0°C reading of an unread fact" \
+  test "$(grep -Ec '^summary	(배터리|성능 최대치|온도): 0\.0' "$TMP/open.txt")" = 0
+
+echo "== summary values against the system, read right after the menu"
+row() { grep -m1 "^summary	$1" "$TMP/open.txt" | cut -f2-; } # <prefix>
+after() { # <heading prefix>: the row right below the heading
+  awk -F'\t' -v h="$1" 'found { print $2; exit } $1 == "summary" && index($2, h) == 1 { found = 1 }' "$TMP/open.txt"
+}
+num() { grep -Eo '[0-9]+(\.[0-9]+)?' | head -1; }
+near() { awk -v a="$1" -v b="$2" -v d="$3" 'BEGIN { x = a - b; if (x < 0) x = -x; exit !(x <= d) }'; }
+to_bytes() { # "494.4 GB" -> bytes, powers of 1000
+  awk '{ u["B"] = 1; u["kB"] = 1e3; u["MB"] = 1e6; u["GB"] = 1e9; u["TB"] = 1e12; printf "%.0f", $1 * u[$2] }'
+}
+pmset_batt=$(pmset -g batt)
+cycles_truth=$(ioreg -rn AppleSmartBattery 2>/dev/null | awk '/"CycleCount" = / { print $NF; exit }')
+iface=$(route -n get default 2>/dev/null | awk '$1 == "interface:" { print $2 }')
+ip_truth=$( [ -n "$iface" ] && ipconfig getifaddr "$iface" 2>/dev/null)
+df_total=$(df -k / | awk 'NR == 2 { printf "%.0f", $2 * 1024 }')
+
+if echo "$pmset_batt" | grep -q InternalBattery; then
+  batt_truth=$(echo "$pmset_batt" | grep -Eo '[0-9]+%' | head -1 | tr -d %)
+  batt_menu=$(row "배터리: " | num)
+  check "battery $batt_menu% is within 1 of pmset $batt_truth%" near "${batt_menu:-x}" "$batt_truth" 1
+  check "cycle count row equals ioreg CycleCount $cycles_truth" test "$(row "사이클 수: " | num)" = "$cycles_truth"
+else
+  check "no battery: single row 배터리: 설치되지 않음" test "$(row "배터리")" = "배터리: 설치되지 않음"
+fi
+
+if [ -n "$ip_truth" ]; then
+  check "local IP row equals ipconfig getifaddr $iface" test "$(row "로컬 IP: ")" = "로컬 IP: $ip_truth"
+else
+  check "no default route: 네트워크: 연결 없음" test "$(row "네트워크: ")" = "네트워크: 연결 없음"
+fi
+
+storage_total=$(after "저장 용량: " | sed 's/^.*: //' | awk -F' / ' '{ print $2 }' | to_bytes)
+check "storage total $(after "저장 용량: " | sed 's/^.*\/ //') is within 1% of df / ($df_total bytes)" \
+  near "${storage_total:-0}" "$df_total" "$(awk -v t="$df_total" 'BEGIN { print t / 100 }')"
+
+split_sum=$(for word in 시스템 사용자 대기; do row "$word: " | num; done | awk '{ s += $1; n++ } END { if (n == 3) print s }')
+check "system + user + idle = ${split_sum:-missing}, within 0.5 of 100" near "${split_sum:-0}" 100 0.5
+echo "      CPU rows: $(grep -E '^summary	(CPU|시스템|사용자|대기)' "$TMP/open.txt" | cut -f2 | paste -sd '|' -)"
 check "section $CPU_TOP has 5 process rows" test "$(grep -c "^proc	$CPU_TOP	" "$TMP/open.txt")" = 5
 check "section 메모리 상위 has 5 process rows" test "$(grep -c '^proc	메모리 상위	' "$TMP/open.txt")" = 5
 check "no $STOPPED section while nothing of ours is stopped" \

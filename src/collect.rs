@@ -15,7 +15,6 @@ pub struct Snapshot {
     pub disks: Vec<Disk>,
     pub disk_io: IoRate,
     pub net: NetRate,
-    /// Sorted by pid.
     pub procs: Vec<Proc>,
 }
 
@@ -241,7 +240,6 @@ impl Sampler {
             });
             Proc { pid, name: p.name().to_string_lossy().into_owned(), detail }
         }));
-        snap.procs.sort_by_key(|p| p.pid);
     }
 }
 

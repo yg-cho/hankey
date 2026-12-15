@@ -76,7 +76,6 @@ fn sample_fills_summary_values() {
     assert_eq!(root.mount, "/");
     assert!(root.total > 0 && root.available <= root.total);
     assert!(snap.disks.iter().all(|d| !d.mount.starts_with("/System/Volumes")));
-    assert!(snap.procs.windows(2).all(|w| w[0].pid < w[1].pid));
 }
 
 #[test]

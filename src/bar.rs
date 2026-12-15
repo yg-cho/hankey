@@ -268,7 +268,6 @@ pub fn rows(
     rows
 }
 
-/// Five sections, each a heading row and its indented detail rows.
 pub fn summary(snap: &Snapshot) -> Vec<Row> {
     let mut rows = Vec::new();
     cpu_section(&mut rows, snap);

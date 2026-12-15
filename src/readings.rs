@@ -24,7 +24,6 @@ pub struct CpuSplit {
 }
 
 impl CpuSplit {
-    /// `None` when no tick passed between the two readings.
     pub fn between(before: CpuTicks, after: CpuTicks) -> Option<Self> {
         // The kernel counters are 32 bit and wrap.
         let user = f64::from(after.user.wrapping_sub(before.user))
@@ -259,7 +258,6 @@ unsafe extern "C" {
     fn IOObjectRelease(object: u32) -> libc::kern_return_t;
 }
 
-/// An owned CoreFoundation object, released on drop.
 struct Cf(CFTypeRef);
 
 impl Cf {
@@ -375,7 +373,6 @@ struct IfReqFunctionalType {
     _pad: [u8; 12],
 }
 
-/// Closes the descriptor on drop.
 struct Fd(libc::c_int);
 
 impl Fd {

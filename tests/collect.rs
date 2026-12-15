@@ -63,6 +63,53 @@ fn sample_includes_own_process_with_details() {
     assert_eq!(detail.state, RunState::Run);
 }
 
+/// Activity Monitor's number: written memory counts, file pages that are only
+/// read do not, however much of them is resident.
+#[test]
+fn process_memory_is_physical_footprint() {
+    const MB: usize = 1 << 20;
+    let own_mem = |sampler: &mut Sampler, snap: &mut Snapshot| {
+        sampler.refresh_processes(snap);
+        let me = std::process::id();
+        snap.procs.iter().find(|p| p.pid == me).and_then(|p| p.detail.as_ref()).expect("own detail").mem
+    };
+    let touch = |ptr: *const u8, len: usize| {
+        let sum = (0..len).step_by(4096).map(|i| unsafe { ptr.add(i).read_volatile() } as u64).sum::<u64>();
+        std::hint::black_box(sum);
+    };
+    let mut sampler = Sampler::new().expect("sampler");
+    let mut snap = Snapshot::default();
+
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("footprint-file");
+    std::fs::write(&path, vec![1u8; 128 * MB]).expect("write file");
+    let file = std::fs::File::open(&path).expect("open file");
+    let before = own_mem(&mut sampler, &mut snap);
+    let mapped = unsafe {
+        use std::os::fd::AsRawFd;
+        libc::mmap(std::ptr::null_mut(), 128 * MB, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
+    };
+    assert_ne!(mapped, libc::MAP_FAILED);
+    touch(mapped as *const u8, 128 * MB);
+    let after_file = own_mem(&mut sampler, &mut snap);
+    unsafe { libc::munmap(mapped, 128 * MB) };
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        after_file < before + 32 * MB as u64,
+        "128 MB of read-only file pages added {} MB",
+        after_file.saturating_sub(before) / MB as u64
+    );
+
+    let written = vec![7u8; 64 * MB];
+    touch(written.as_ptr(), written.len());
+    let after_write = own_mem(&mut sampler, &mut snap);
+    assert!(
+        after_write >= after_file + 48 * MB as u64,
+        "64 MB of written memory added {} MB",
+        after_write.saturating_sub(after_file) / MB as u64
+    );
+    drop(written);
+}
+
 #[test]
 fn sample_fills_summary_values() {
     let mut sampler = Sampler::new().expect("sampler");

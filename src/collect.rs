@@ -90,6 +90,7 @@ pub struct ProcDetail {
     pub user: String,
     /// Percent of one core, so it can exceed 100.
     pub cpu: f32,
+    /// Physical footprint in bytes.
     pub mem: u64,
     pub state: RunState,
     /// Seconds since the epoch, as the kernel records it.
@@ -221,7 +222,7 @@ impl Sampler {
 
     /// Re-reads the process list now, outside the regular cadence.
     pub fn refresh_processes(&mut self, snap: &mut Snapshot) {
-        let kind = ProcessRefreshKind::nothing().with_cpu().with_memory();
+        let kind = ProcessRefreshKind::nothing().with_cpu();
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
 
         let users = &mut self.users;
@@ -234,7 +235,7 @@ impl Sampler {
                 parent: p.parent().map(|pp| pp.as_u32()),
                 user: user_name(users, **uid),
                 cpu: p.cpu_usage(),
-                mem: p.memory(),
+                mem: phys_footprint(pid).unwrap_or(0),
                 state: kernel_info(pid).map_or(RunState::Unknown, |k| RunState::from_kernel(k.status)),
                 start_time: p.start_time(),
             });
@@ -262,6 +263,17 @@ pub(crate) fn kernel_info(pid: u32) -> Result<KernelInfo, i32> {
     } else {
         Err(io::Error::last_os_error().raw_os_error().filter(|&e| e != 0).unwrap_or(libc::ESRCH))
     }
+}
+
+/// The kernel's physical footprint, the memory figure Activity Monitor and `top` show.
+fn phys_footprint(pid: u32) -> Option<u64> {
+    let pid = i32::try_from(pid).ok()?;
+    let mut info: libc::rusage_info_v0 = unsafe { mem::zeroed() };
+    // SAFETY: flavor V0 makes the kernel write one `rusage_info_v0` into `info`.
+    let rc = unsafe {
+        libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, &mut info as *mut _ as *mut libc::rusage_info_t)
+    };
+    (rc == 0).then_some(info.ri_phys_footprint)
 }
 
 fn memory_pressure() -> Pressure {

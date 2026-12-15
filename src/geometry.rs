@@ -1,5 +1,4 @@
-//! Window placement arithmetic in Cocoa coordinates: origin at the bottom-left of the
-//! primary display, y grows upward. No I/O.
+//! Cocoa coordinates: origin at the bottom-left of the primary display, y grows upward.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -64,11 +63,8 @@ pub enum Direction {
     Previous,
 }
 
-/// How far apart two midpoints may be and still count as the same position.
 const CENTER_TOLERANCE: f64 = 1.0;
-/// A window this close to an edge of the visible frame counts as touching it.
 const EDGE_TOLERANCE: f64 = 5.0;
-/// Points added to (or taken from) each side length by one Larger (Smaller) step.
 const RESIZE_STEP: f64 = 30.0;
 
 fn half(length: f64) -> f64 {
@@ -87,18 +83,17 @@ fn quarter(length: f64) -> f64 {
     (length / 4.0).floor()
 }
 
-/// Where `window` goes for `placement` on a display whose visible frame is `visible`.
 pub fn place(placement: Placement, window: Rect, visible: Rect) -> Rect {
     let v = visible;
     match placement {
         Placement::LeftHalf => {
             let half_rect = Rect { w: half(v.w), ..v };
-            cycle(window, v, half_rect, Axis::Width, Pin::Start)
+            cycle(window, v, half_rect, Axis::Width, Pin::LeftOrBottom)
         }
         Placement::RightHalf => {
             let w = half(v.w);
             let half_rect = Rect { x: v.x + w, w, ..v };
-            cycle(window, v, half_rect, Axis::Width, Pin::End)
+            cycle(window, v, half_rect, Axis::Width, Pin::RightOrTop)
         }
         Placement::TopHalf => {
             let h = half(v.h);
@@ -107,21 +102,33 @@ pub fn place(placement: Placement, window: Rect, visible: Rect) -> Rect {
                 h,
                 ..v
             };
-            cycle(window, v, half_rect, Axis::Height, Pin::End)
+            cycle(window, v, half_rect, Axis::Height, Pin::RightOrTop)
         }
         Placement::BottomHalf => {
             let half_rect = Rect { h: half(v.h), ..v };
-            cycle(window, v, half_rect, Axis::Height, Pin::Start)
+            cycle(window, v, half_rect, Axis::Height, Pin::LeftOrBottom)
         }
-        Placement::UpperLeft => cycle(window, v, upper_quarter(v, v.x), Axis::Width, Pin::Start),
+        Placement::UpperLeft => cycle(
+            window,
+            v,
+            upper_quarter(v, v.x),
+            Axis::Width,
+            Pin::LeftOrBottom,
+        ),
         Placement::UpperRight => {
             let x = v.x + half(v.w);
-            cycle(window, v, upper_quarter(v, x), Axis::Width, Pin::End)
+            cycle(window, v, upper_quarter(v, x), Axis::Width, Pin::RightOrTop)
         }
-        Placement::LowerLeft => cycle(window, v, lower_quarter(v, v.x), Axis::Width, Pin::Start),
+        Placement::LowerLeft => cycle(
+            window,
+            v,
+            lower_quarter(v, v.x),
+            Axis::Width,
+            Pin::LeftOrBottom,
+        ),
         Placement::LowerRight => {
             let x = v.x + half(v.w);
-            cycle(window, v, lower_quarter(v, x), Axis::Width, Pin::End)
+            cycle(window, v, lower_quarter(v, x), Axis::Width, Pin::RightOrTop)
         }
         Placement::NextThird => step_third(window, v, Direction::Next),
         Placement::PreviousThird => step_third(window, v, Direction::Previous),
@@ -132,8 +139,6 @@ pub fn place(placement: Placement, window: Rect, visible: Rect) -> Rect {
     }
 }
 
-/// Where `window` goes when it moves onto a display whose visible frame is `dest`:
-/// centered when it fits, otherwise the whole visible frame.
 pub fn move_to_display(window: Rect, dest: Rect) -> Rect {
     if window.w <= dest.w && window.h <= dest.h {
         center(window, dest)
@@ -142,8 +147,6 @@ pub fn move_to_display(window: Rect, dest: Rect) -> Rect {
     }
 }
 
-/// `window` moved, not resized, so it lies inside `visible`. A window wider than `visible`
-/// keeps its left edge on screen and one taller keeps its top edge on screen.
 pub fn shift_inside(window: Rect, visible: Rect) -> Rect {
     let mut r = window;
     if r.max_x() > visible.max_x() {
@@ -161,8 +164,6 @@ pub fn shift_inside(window: Rect, visible: Rect) -> Rect {
     r
 }
 
-/// Index of the display whose frame overlaps `window` most, or the primary display
-/// (index 0) when it overlaps none.
 pub fn display_index(window: Rect, frames: &[Rect]) -> usize {
     let mut best = 0;
     let mut best_area = 0.0;
@@ -176,8 +177,6 @@ pub fn display_index(window: Rect, frames: &[Rect]) -> usize {
     best
 }
 
-/// The display after or before `index` in a list of `count`, wrapping around.
-/// `None` when there is no other display.
 pub fn neighbor(index: usize, count: usize, direction: Direction) -> Option<usize> {
     if count < 2 {
         return None;
@@ -194,12 +193,10 @@ enum Axis {
     Height,
 }
 
-/// Which edge of the visible frame a shrinking or growing rect stays attached to:
-/// left or bottom for `Start`, right or top for `End`.
 #[derive(Clone, Copy)]
 enum Pin {
-    Start,
-    End,
+    LeftOrBottom,
+    RightOrTop,
 }
 
 fn upper_quarter(v: Rect, x: f64) -> Rect {
@@ -220,15 +217,12 @@ fn lower_quarter(v: Rect, x: f64) -> Rect {
     }
 }
 
-/// `window` sits inside `area` with both midpoints within the tolerance.
 fn centered_within(area: Rect, window: Rect) -> bool {
     area.contains(window)
         && (window.mid_x() - area.mid_x()).abs() <= CENTER_TOLERANCE
         && (window.mid_y() - area.mid_y()).abs() <= CENTER_TOLERANCE
 }
 
-/// Repeating a half or quarter placement walks its `axis` length through
-/// 1/2, 2/3 and 1/3 of the visible frame, then back to 1/2.
 fn cycle(window: Rect, v: Rect, half_rect: Rect, axis: Axis, pin: Pin) -> Rect {
     let full = match axis {
         Axis::Width => v.w,
@@ -246,14 +240,14 @@ fn cycle(window: Rect, v: Rect, half_rect: Rect, axis: Axis, pin: Pin) -> Rect {
 
 fn resize_along(r: Rect, v: Rect, axis: Axis, pin: Pin, length: f64) -> Rect {
     match (axis, pin) {
-        (Axis::Width, Pin::Start) => Rect { w: length, ..r },
-        (Axis::Width, Pin::End) => Rect {
+        (Axis::Width, Pin::LeftOrBottom) => Rect { w: length, ..r },
+        (Axis::Width, Pin::RightOrTop) => Rect {
             x: v.x + v.w - length,
             w: length,
             ..r
         },
-        (Axis::Height, Pin::Start) => Rect { h: length, ..r },
-        (Axis::Height, Pin::End) => Rect {
+        (Axis::Height, Pin::LeftOrBottom) => Rect { h: length, ..r },
+        (Axis::Height, Pin::RightOrTop) => Rect {
             y: v.y + v.h - length,
             h: length,
             ..r
@@ -261,8 +255,6 @@ fn resize_along(r: Rect, v: Rect, axis: Axis, pin: Pin, length: f64) -> Rect {
     }
 }
 
-/// The six thirds in visiting order: three columns left to right, then three rows top
-/// to bottom.
 fn thirds(v: Rect) -> [Rect; 6] {
     let w = third(v.w);
     let h = third(v.h);
@@ -306,7 +298,6 @@ fn center(window: Rect, v: Rect) -> Rect {
     }
 }
 
-/// Which edges of the visible frame a window touches, within `EDGE_TOLERANCE`.
 struct Edges {
     left: bool,
     right: bool,
@@ -330,9 +321,6 @@ impl Edges {
     }
 }
 
-/// Grows (positive `step`) or shrinks a window around its center. A window touching an
-/// edge stays on that edge, and a window touching both opposite edges keeps spanning them.
-/// A result at or below a quarter of the visible frame leaves the window unchanged.
 fn resize(window: Rect, v: Rect, step: f64) -> Rect {
     let edges = Edges::of(window, v);
     let mut r = window;

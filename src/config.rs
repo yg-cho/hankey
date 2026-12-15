@@ -1,6 +1,3 @@
-//! Reads Shortcuts.json in Spectacle's format: an array of
-//! `{"shortcut_name": ..., "shortcut_key_binding": ...}` entries.
-
 use crate::action::{self, ACTIONS, ActionSpec};
 use crate::keys::{self, Binding, KeyError};
 use serde::Deserialize;
@@ -16,7 +13,6 @@ pub struct Shortcut {
 #[derive(Deserialize)]
 struct Entry {
     shortcut_name: String,
-    /// Spectacle leaves a cleared shortcut empty or null.
     #[serde(default)]
     shortcut_key_binding: Option<String>,
 }
@@ -46,7 +42,6 @@ impl fmt::Display for ConfigError {
     }
 }
 
-/// Where the shortcuts in use came from.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Origin {
     File(PathBuf),
@@ -81,7 +76,6 @@ pub fn parse(json: &str) -> Result<Vec<Shortcut>, ConfigError> {
     Ok(shortcuts)
 }
 
-/// Spectacle's default shortcuts.
 pub fn defaults() -> Vec<Shortcut> {
     ACTIONS
         .iter()
@@ -98,8 +92,6 @@ pub fn load_file(path: &Path) -> Result<Vec<Shortcut>, ConfigError> {
     parse(&text)
 }
 
-/// `jari`'s own file at `own`; when it is missing, a copy of Spectacle's file at
-/// `spectacle` written to `own`; when both are missing, the defaults.
 pub fn load_or_import(
     own: &Path,
     spectacle: &Path,
@@ -125,7 +117,6 @@ pub fn load_or_import(
     Ok((shortcuts, origin))
 }
 
-/// `jari`'s and Spectacle's Shortcuts.json under the home directory `home`.
 pub fn default_paths(home: &Path) -> (PathBuf, PathBuf) {
     let support = home.join("Library/Application Support");
     (

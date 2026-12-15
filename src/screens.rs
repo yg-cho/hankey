@@ -1,6 +1,3 @@
-//! Displays and their visible frames, and conversion between Cocoa coordinates and
-//! Accessibility coordinates.
-
 use crate::geometry::Rect;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSScreen};
@@ -48,7 +45,6 @@ pub fn displays(mtm: MainThreadMarker) -> Vec<Display> {
         .collect()
 }
 
-/// Both systems share the x axis; y flips around the primary display's height.
 pub fn to_cocoa(r: AxRect, primary_height: f64) -> Rect {
     Rect {
         x: r.x,

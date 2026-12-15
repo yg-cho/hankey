@@ -1,6 +1,3 @@
-//! Compares `geometry` with Spectacle's own calculation files run under the system `jsc`.
-//! Skips when Spectacle or `jsc` is missing.
-
 use jari::geometry::{self, Placement, Rect};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -13,7 +10,6 @@ const JSC: &str = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/
 const HARNESS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/spectacle_harness.js");
 
 const STARTS_PER_DISPLAY: usize = 150;
-/// One Larger or Smaller step, as Spectacle's size adjuster defines it.
 const RESIZE_STEP: f64 = 30.0;
 const STEPS_PER_START: usize = 4;
 const MIN_CASES_PER_CALCULATION: usize = 200;
@@ -92,7 +88,6 @@ const CALCULATIONS: [(&str, Calculation); 16] = [
     ),
 ];
 
-/// Visible frames that exercise odd and fractional lengths and negative origins.
 const FIXED_VISIBLE_FRAMES: [Rect; 3] = [
     Rect {
         x: 0.0,
@@ -114,7 +109,6 @@ const FIXED_VISIBLE_FRAMES: [Rect; 3] = [
     },
 ];
 
-/// xorshift64*: a fixed seed keeps failures reproducible.
 struct Rng(u64);
 
 impl Rng {
@@ -133,7 +127,6 @@ impl Rng {
         self.unit() < p
     }
 
-    /// A value in `[lo, hi)` on a half-point grid.
     fn half_points(&mut self, lo: f64, hi: f64) -> f64 {
         ((lo + self.unit() * (hi - lo)) * 2.0).floor() / 2.0
     }
@@ -185,8 +178,6 @@ fn run_harness(mode: &str, input: &Path) -> String {
     String::from_utf8(out.stdout).expect("utf-8 from jsc")
 }
 
-/// A side length, often one the rules treat specially: the whole side, a half, a third,
-/// two thirds, or one resize step above a quarter, half the time nudged by up to a point.
 fn side(rng: &mut Rng, full: f64) -> f64 {
     let special = [
         full,
@@ -207,8 +198,6 @@ fn side(rng: &mut Rng, full: f64) -> f64 {
     }
 }
 
-/// A window somewhere around `v`, often snapped near an edge so the edge rules run, and
-/// sometimes filling `v` give or take a few points.
 fn start_rect(rng: &mut Rng, v: Rect) -> Rect {
     if rng.chance(0.1) {
         let mut nudge = || rng.half_points(-6.0, 6.5);
@@ -237,8 +226,6 @@ fn start_rect(rng: &mut Rng, v: Rect) -> Rect {
     Rect { x, y, w, h }
 }
 
-/// Nudges between chained steps: often none, so repeat cycles run; otherwise sized to
-/// land on either side of the one-point centering and five-point edge tolerances.
 fn jitter(rng: &mut Rng) -> [f64; 4] {
     if rng.chance(0.5) {
         return [0.0; 4];
@@ -309,8 +296,6 @@ fn rect_at(n: &[f64], at: usize) -> Rect {
     }
 }
 
-/// The visible frames `jari screens` reports for the connected displays, then the fixed
-/// ones.
 fn visible_frames() -> Vec<Rect> {
     let out = Command::new(env!("CARGO_BIN_EXE_jari"))
         .arg("screens")
@@ -412,7 +397,6 @@ unsafe extern "C" {
     fn CGRectGetMaxY(rect: CGRect) -> f64;
 }
 
-/// The harness's stand-ins for the CoreGraphics bridge agree with CoreGraphics itself.
 #[test]
 fn javascript_shims_match_core_graphics() {
     if !tools_present() {

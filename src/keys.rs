@@ -1,6 +1,3 @@
-//! Parses key bindings written the way Spectacle stores them, such as `alt+cmd+left`:
-//! modifiers and one key joined by `+`, in any order, case ignored.
-
 use std::fmt;
 use std::ops::BitOr;
 
@@ -31,7 +28,6 @@ impl BitOr for Modifiers {
     }
 }
 
-/// Spectacle's spelling and order.
 const MODIFIER_NAMES: [(&str, Modifiers); 4] = [
     ("ctrl", Modifiers::CTRL),
     ("alt", Modifiers::ALT),
@@ -190,7 +186,6 @@ pub fn parse(text: &str) -> Result<Binding, KeyError> {
 }
 
 impl fmt::Display for Binding {
-    /// Spectacle's form: modifiers in ctrl, alt, shift, cmd order, then the key.
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for (name, m) in MODIFIER_NAMES {
             if self.modifiers.has(m) {

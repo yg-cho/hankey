@@ -30,7 +30,6 @@ const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
 enum ConfigChoice {
-    /// jari's own file under Application Support, imported from Spectacle when missing.
     DefaultLocation,
     File(PathBuf),
 }
@@ -152,7 +151,6 @@ enum Outcome {
     AlreadyThere,
 }
 
-/// Performs actions on the target window and owns the move history.
 struct Mover {
     mtm: MainThreadMarker,
     target: Target,
@@ -274,7 +272,7 @@ fn listen(target: Target, choice: ConfigChoice) -> Result<(), ExitCode> {
     let origin = describe(&origin);
     let mut on_event = |event: Event| match event {
         Event::Refused(shortcut, status) => eprintln!(
-            "jari: {} {} 등록 실패(다른 앱이 사용 중일 수 있음, OSStatus {status})",
+            "jari: {} {} 등록 실패 (OSStatus {status})",
             shortcut.spec.config_name, shortcut.binding
         ),
         Event::Registered(count) => println!("단축키 {count}개 등록, 대기 중 ({origin})"),

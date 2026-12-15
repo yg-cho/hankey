@@ -1,5 +1,3 @@
-//! Registers shortcuts as Carbon hotkeys and reports each press.
-
 use crate::config::Shortcut;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
@@ -66,13 +64,10 @@ const EVENT_CLASS_KEYBOARD: u32 = four_char_code(b"keyb");
 const EVENT_HOT_KEY_PRESSED: u32 = 5;
 const EVENT_PARAM_DIRECT_OBJECT: u32 = four_char_code(b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = four_char_code(b"hkid");
-/// Marks hotkey ids as ours.
 const SIGNATURE: u32 = four_char_code(b"jari");
 
 pub enum Event<'a> {
-    /// A shortcut could not be registered, usually because another app holds its keys.
     Refused(&'a Shortcut, OSStatus),
-    /// This many shortcuts are registered; presses follow.
     Registered(usize),
     Pressed(&'a Shortcut),
 }
@@ -128,8 +123,6 @@ extern "C" fn on_hot_key(
     NO_ERR
 }
 
-/// Registers `shortcuts` and runs the application event loop, reporting to `on_event`.
-/// Returns only on failure.
 pub fn listen<'a>(
     mtm: MainThreadMarker,
     shortcuts: &'a [Shortcut],

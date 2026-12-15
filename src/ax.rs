@@ -1,5 +1,3 @@
-//! The window an action moves: found, read and written through the Accessibility API.
-
 use crate::screens::AxRect;
 use objc2_application_services::{AXError, AXIsProcessTrusted, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{CFArray, CFBoolean, CFRetained, CFString, CFType, CGPoint, CGSize};
@@ -9,9 +7,7 @@ use std::ptr::NonNull;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// The focused window of the frontmost application.
     Frontmost,
-    /// The focused window of this process, for checks against a test window.
     Process(i32),
 }
 
@@ -44,7 +40,7 @@ pub fn is_trusted() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
 
-/// A window element. Equal elements are the same window.
+/// Equal AXUIElements are the same window, also across separate lookups.
 #[derive(Debug, PartialEq)]
 pub struct Window(CFRetained<AXUIElement>);
 
@@ -89,7 +85,6 @@ fn element(value: CFRetained<CFType>) -> Option<CFRetained<AXUIElement>> {
     value.downcast::<AXUIElement>().ok()
 }
 
-/// The application's focused window, else its main window, else its first window.
 fn window_of(app: &AXUIElement) -> Result<Window, AxError> {
     for attribute in [FOCUSED_WINDOW, MAIN_WINDOW] {
         if let Some(window) = copy(app, attribute).ok().and_then(element) {
@@ -191,7 +186,6 @@ impl Window {
         set(&self.0, POSITION, &position)
     }
 
-    /// In macOS full screen mode, the window has a Space of its own.
     pub fn is_full_screen(&self) -> bool {
         copy(&self.0, FULL_SCREEN)
             .ok()

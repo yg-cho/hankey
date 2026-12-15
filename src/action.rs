@@ -1,6 +1,3 @@
-//! The 18 actions: one table holds each action's config name, command name and default
-//! key binding, and config parsing, the `do` command and hotkey registration all read it.
-
 use crate::geometry::{Direction, Placement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,9 +16,7 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ActionSpec {
     pub action: Action,
-    /// `shortcut_name` in Shortcuts.json.
     pub config_name: &'static str,
-    /// Argument of `jari do`.
     pub cli_name: &'static str,
     pub default_binding: &'static str,
 }

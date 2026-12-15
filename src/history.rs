@@ -1,12 +1,8 @@
-//! Undo and redo of moves, kept per window and bounded.
-
 use crate::action::HistoryStep;
 use crate::geometry::Rect;
 
-/// Moves remembered for one window; older ones are forgotten.
 const STEPS_PER_WINDOW: usize = 50;
-/// Windows remembered; the one moved longest ago is forgotten first.
-const WINDOWS: usize = 32;
+const REMEMBERED_WINDOWS: usize = 32;
 
 struct Record<W> {
     window: W,
@@ -14,16 +10,14 @@ struct Record<W> {
     redo: Vec<Rect>,
 }
 
-/// `W` identifies a window; equal values are the same window.
 pub struct History<W> {
-    /// Least recently moved first.
-    records: Vec<Record<W>>,
+    records_oldest_first: Vec<Record<W>>,
 }
 
 impl<W: PartialEq> Default for History<W> {
     fn default() -> Self {
         History {
-            records: Vec::new(),
+            records_oldest_first: Vec::new(),
         }
     }
 }
@@ -36,10 +30,13 @@ fn push_bounded(stack: &mut Vec<Rect>, frame: Rect) {
 }
 
 impl<W: PartialEq> History<W> {
-    /// `window` was moved away from `from` by an action other than undo or redo.
     pub fn record(&mut self, window: W, from: Rect) {
-        let mut record = match self.records.iter().position(|r| r.window == window) {
-            Some(i) => self.records.remove(i),
+        let mut record = match self
+            .records_oldest_first
+            .iter()
+            .position(|r| r.window == window)
+        {
+            Some(i) => self.records_oldest_first.remove(i),
             None => Record {
                 window,
                 undo: Vec::new(),
@@ -48,16 +45,17 @@ impl<W: PartialEq> History<W> {
         };
         push_bounded(&mut record.undo, from);
         record.redo.clear();
-        if self.records.len() == WINDOWS {
-            self.records.remove(0);
+        if self.records_oldest_first.len() == REMEMBERED_WINDOWS {
+            self.records_oldest_first.remove(0);
         }
-        self.records.push(record);
+        self.records_oldest_first.push(record);
     }
 
-    /// The frame `step` takes `window` to, now that it sits at `current`. `current`
-    /// becomes the frame the opposite step returns to.
     pub fn step(&mut self, window: &W, step: HistoryStep, current: Rect) -> Option<Rect> {
-        let record = self.records.iter_mut().find(|r| r.window == *window)?;
+        let record = self
+            .records_oldest_first
+            .iter_mut()
+            .find(|r| r.window == *window)?;
         let (from, to) = match step {
             HistoryStep::Undo => (&mut record.undo, &mut record.redo),
             HistoryStep::Redo => (&mut record.redo, &mut record.undo),
@@ -144,13 +142,13 @@ mod tests {
     #[test]
     fn the_window_moved_longest_ago_is_forgotten_first() {
         let mut h = History::default();
-        for i in 0..WINDOWS {
+        for i in 0..REMEMBERED_WINDOWS {
             h.record(i, at(i as f64));
         }
         h.record(0, at(100.0));
-        h.record(WINDOWS, at(0.0));
+        h.record(REMEMBERED_WINDOWS, at(0.0));
         assert_eq!(h.step(&1, Undo, at(0.0)), None);
         assert_eq!(h.step(&0, Undo, at(0.0)), Some(at(100.0)));
-        assert_eq!(h.step(&WINDOWS, Undo, at(1.0)), Some(at(0.0)));
+        assert_eq!(h.step(&REMEMBERED_WINDOWS, Undo, at(1.0)), Some(at(0.0)));
     }
 }

@@ -18,9 +18,9 @@ pub const CADENCE: Cadence = Cadence {
     process_list_every: 1,
     volume_list_every: 10,
 };
-const CLOSED_TICK_SECS: f64 = 2.0;
+const CLOSED_TICK_SECS: f64 = 3.0;
 const OPEN_TICK_SECS: f64 = 1.0;
-const FULL_SAMPLE_EVERY_CLOSED_TICKS: u32 = 5;
+const FULL_SAMPLE_EVERY_CLOSED_TICKS: u32 = 10;
 
 struct State {
     sampler: Sampler,

@@ -432,7 +432,6 @@ fn javascript_shims_match_core_graphics() {
     let mut contained = 0;
     for ((a, b), line) in pairs.iter().zip(output.lines()) {
         let n = numbers(&line.split(' ').collect::<Vec<_>>());
-        // SAFETY: plain value functions over CGRect structs.
         let cg = unsafe {
             [
                 f64::from(u8::from(CGRectContainsRect(*a, *b))),

@@ -36,7 +36,6 @@ impl fmt::Display for AxError {
 }
 
 pub fn is_trusted() -> bool {
-    // SAFETY: no arguments, reads the process's TCC state.
     unsafe { AXIsProcessTrusted() }
 }
 
@@ -55,10 +54,8 @@ const FULL_SCREEN: &str = "AXFullScreen";
 fn copy(element: &AXUIElement, attribute: &'static str) -> Result<CFRetained<CFType>, AxError> {
     let name = CFString::from_static_str(attribute);
     let mut value: *const CFType = std::ptr::null();
-    // SAFETY: `value` is a valid out pointer; on success it holds a +1 reference.
     let code = unsafe { element.copy_attribute_value(&name, NonNull::from(&mut value)) };
     match NonNull::new(value.cast_mut()) {
-        // SAFETY: a Copy-rule result, owned by us.
         Some(value) if code == AXError::Success => Ok(unsafe { CFRetained::from_raw(value) }),
         _ => Err(AxError::Call {
             attribute,
@@ -69,7 +66,6 @@ fn copy(element: &AXUIElement, attribute: &'static str) -> Result<CFRetained<CFT
 
 fn set(element: &AXUIElement, attribute: &'static str, value: &CFType) -> Result<(), AxError> {
     let name = CFString::from_static_str(attribute);
-    // SAFETY: position and size take AXValues of the matching type, which callers pass.
     let code = unsafe { element.set_attribute_value(&name, value) };
     if code == AXError::Success {
         Ok(())
@@ -95,7 +91,6 @@ fn window_of(app: &AXUIElement) -> Result<Window, AxError> {
         .ok()
         .and_then(|v| v.downcast::<CFArray>().ok())
         .ok_or(AxError::NoWindow)?;
-    // SAFETY: AXWindows holds AXUIElements.
     let windows = unsafe { CFRetained::cast_unchecked::<CFArray<AXUIElement>>(windows) };
     windows.get(0).map(Window).ok_or(AxError::NoWindow)
 }
@@ -103,11 +98,9 @@ fn window_of(app: &AXUIElement) -> Result<Window, AxError> {
 pub fn window(target: Target) -> Result<Window, AxError> {
     let app = match target {
         Target::Frontmost => {
-            // SAFETY: plain constructor.
             let system = unsafe { AXUIElement::new_system_wide() };
             element(copy(&system, FOCUSED_APPLICATION)?).ok_or(AxError::NoWindow)?
         }
-        // SAFETY: plain constructor; an unknown pid fails on first use.
         Target::Process(pid) => unsafe { AXUIElement::new_application(pid) },
     };
     window_of(&app)
@@ -146,7 +139,6 @@ fn read_value(
         code: AXError::IllegalArgument.0,
     };
     let value = value.downcast::<AXValue>().map_err(|_| unreadable())?;
-    // SAFETY: `out` points at a value of the Rust type matching `kind`.
     if unsafe { value.value(kind, out) } {
         Ok(())
     } else {
@@ -155,7 +147,6 @@ fn read_value(
 }
 
 fn ax_value<T>(kind: AXValueType, value: &T) -> CFRetained<AXValue> {
-    // SAFETY: `kind` names the C type `T` mirrors; AXValueCreate copies it.
     unsafe { AXValue::new(kind, NonNull::from(value).cast()) }.expect("AXValueCreate")
 }
 

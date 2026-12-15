@@ -100,7 +100,6 @@ extern "C" fn on_hot_key(
     user_data: *mut c_void,
 ) -> OSStatus {
     let mut id = EventHotKeyID::default();
-    // SAFETY: a hotkey-pressed event carries an EventHotKeyID as its direct object.
     let status = unsafe {
         GetEventParameter(
             event,
@@ -112,7 +111,6 @@ extern "C" fn on_hot_key(
             (&raw mut id).cast(),
         )
     };
-    // SAFETY: `user_data` is the Listener that `listen` keeps alive while events run.
     let listener = unsafe { &mut *user_data.cast::<Listener>() };
     if status == NO_ERR
         && id.signature == SIGNATURE
@@ -128,7 +126,6 @@ pub fn listen<'a>(
     shortcuts: &'a [Shortcut],
     on_event: &'a mut dyn FnMut(Event<'a>),
 ) -> Result<(), HotkeyError> {
-    // SAFETY: no arguments.
     let target = unsafe { GetApplicationEventTarget() };
     let mut active = 0;
     for (index, shortcut) in shortcuts.iter().enumerate() {
@@ -137,7 +134,6 @@ pub fn listen<'a>(
             id: index as u32,
         };
         let mut hot_key: EventHotKeyRef = std::ptr::null_mut();
-        // SAFETY: plain values and a valid out pointer.
         let status = unsafe {
             RegisterEventHotKey(
                 shortcut.binding.key_code,
@@ -167,8 +163,6 @@ pub fn listen<'a>(
         event_class: EVENT_CLASS_KEYBOARD,
         event_kind: EVENT_HOT_KEY_PRESSED,
     };
-    // SAFETY: `listener` outlives the event loop below, and nothing else touches it
-    // once the handler holds a pointer to it.
     let status = unsafe {
         InstallEventHandler(
             target,
@@ -183,8 +177,6 @@ pub fn listen<'a>(
         return Err(HotkeyError::Handler(status));
     }
 
-    // Carbon delivers hotkey events only to a process that pulls window server events;
-    // a bare CFRunLoop never sees them.
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     app.run();

@@ -7,7 +7,10 @@
 //   bar-ax is-open <bar-pid>       exit 0 when the menu is showing
 //   bar-ax rows <bar-pid>          one line per top-level menu item, tab separated:
 //                                  summary|section|item <title>, or
-//                                  proc <section> <pid> <title> <name in its submenu>
+//                                  proc <section> <pid> <title> <name in its submenu>;
+//                                  the summary panel gives one summary line per line of
+//                                  each section's accessibility text
+//   bar-ax menu-frame <bar-pid>    x,y,w,h of the open menu, for screencapture -R
 //   bar-ax tree <bar-pid>          every item title, indented by submenu depth
 //   bar-ax press <bar-pid> <owned-pid> <section> <title> [<confirm-title>]
 //                                  press the item <title> under a process row of
@@ -37,7 +40,32 @@ func kids(_ el: AXUIElement) -> [AXUIElement] {
     (attr(el, kAXChildrenAttribute) as? [AXUIElement]) ?? []
 }
 
-func title(_ el: AXUIElement) -> String { attr(el, kAXTitleAttribute) as? String ?? "" }
+func title(_ el: AXUIElement) -> String {
+    (attr(el, kAXTitleAttribute) as? String ?? "").replacingOccurrences(of: "\t", with: " ")
+}
+
+/// Text of the static text elements below `el`, as the summary panel exposes its sections.
+func panelTexts(_ el: AXUIElement, _ depth: Int = 0) -> [String] {
+    if attr(el, kAXRoleAttribute) as? String == kAXStaticTextRole as String {
+        let text = (attr(el, kAXDescriptionAttribute) as? String) ?? (attr(el, kAXValueAttribute) as? String)
+        return text.map { [$0] } ?? []
+    }
+    guard depth < 3 else { return [] }
+    return kids(el).flatMap { panelTexts($0, depth + 1) }
+}
+
+func pid(of el: AXUIElement) -> pid_t {
+    var owner: pid_t = 0
+    return AXUIElementGetPid(el, &owner) == .success ? owner : -1
+}
+
+/// Presses `el` only when it belongs to the salpi-bar process this run was given.
+func pressOwned(_ el: AXUIElement, _ barPid: String) {
+    guard String(pid(of: el)) == barPid else {
+        fail("refusing to press an item of pid \(pid(of: el)), not salpi-bar \(barPid)", 3)
+    }
+    pressDetached(el)
+}
 
 func submenuItems(_ el: AXUIElement) -> [AXUIElement] { kids(el).first.map(kids) ?? [] }
 
@@ -103,7 +131,7 @@ case "title":
 
 case "open":
     let item = barItem(args[2])
-    if !isOpen(item) { pressDetached(item) }
+    if !isOpen(item) { pressOwned(item, args[2]) }
     guard waitFor(3.0, { isOpen(item) }) else { fail("menu did not open", 1) }
 
 case "close":
@@ -121,7 +149,10 @@ case "rows":
     var section = ""
     for row in submenuItems(item) {
         let text = title(row)
-        if sections.contains(text) {
+        let panel = text.isEmpty ? panelTexts(row) : []
+        if !panel.isEmpty {
+            for line in panel.flatMap({ $0.split(separator: "\n") }) { print("summary\t\(line)") }
+        } else if sections.contains(text) {
             section = text
             print("section\t\(text)")
         } else if let first = submenuItems(row).first, let pid = ownedPid(in: title(first)) {
@@ -166,7 +197,7 @@ case "press":
     let pressed = title(target)
     guard ownedPid(in: pressed) == owned else { fail("refusing to press '\(pressed)'", 3) }
     print(pressed)
-    pressDetached(target)
+    pressOwned(target, args[2])
     usleep(300_000)
 
 case "styles":
@@ -179,7 +210,7 @@ case "style":
     guard let style = styleItems(barItem(args[2])).first(where: { title($0) == args[3] }) else {
         fail("no style '\(args[3])'", 1)
     }
-    pressDetached(style)
+    pressOwned(style, args[2])
     usleep(300_000)
 
 case "quit":
@@ -188,8 +219,18 @@ case "quit":
     guard let quit = submenuItems(item).first(where: { title($0) == "종료" }) else {
         fail("no 종료 item", 1)
     }
-    pressDetached(quit)
+    pressOwned(quit, args[2])
     usleep(300_000)
+
+case "menu-frame":
+    let item = barItem(args[2])
+    guard isOpen(item), let menu = kids(item).first,
+        let p = attr(menu, kAXPositionAttribute), let s = attr(menu, kAXSizeAttribute)
+    else { fail("menu is not open", 1) }
+    var origin = CGPoint.zero, size = CGSize.zero
+    AXValueGetValue(p as! AXValue, .cgPoint, &origin)
+    AXValueGetValue(s as! AXValue, .cgSize, &size)
+    print("\(Int(origin.x)),\(Int(origin.y)),\(Int(size.width)),\(Int(size.height))")
 
 case "windows":
     print((attr(barApp(args[2]), kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0)

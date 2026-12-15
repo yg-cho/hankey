@@ -2,10 +2,36 @@
 name = "salpi"
 version = "0.1.0"
 edition = "2024"
-description = "맥북 리소스 모니터 (터미널 미니 대시보드)"
+description = "맥북 리소스 모니터 (터미널 미니 대시보드 · 메뉴바)"
 
 [dependencies]
 libc = "0.2.191"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSDate",
+    "NSObject",
+    "NSRunLoop",
+    "NSString",
+    "NSTimer",
+] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 

@@ -1,16 +1,20 @@
-use jari::action::{self, Action, ActionSpec};
+use jari::action::{self, Action, ActionSpec, HistoryStep};
 use jari::ax::{self, AxError, Target};
+use jari::config::{self, Origin, Shortcut};
 use jari::geometry::{self, Rect};
+use jari::history::History;
+use jari::hotkeys::{self, Event};
 use jari::screens;
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
   jari run [--pid <PID>] [--config <path>]   단축키 대기
-  jari do <action>... [--pid <PID>]          동작 실행 후 종료
+  jari do <action>... [--pid <PID>]          동작을 차례로 실행 후 종료
   jari frame [--pid <PID>]                   대상 창 위치 · 크기(Cocoa 좌표)
   jari screens                               디스플레이별 영역(Cocoa 좌표)
   jari check                                 손쉬운 사용 권한 상태
@@ -25,6 +29,12 @@ const PERMISSION_HELP: &str = "손쉬운 사용 권한 없음: 시스템 설정 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 
+enum ConfigChoice {
+    /// jari's own file under Application Support, imported from Spectacle when missing.
+    DefaultLocation,
+    File(PathBuf),
+}
+
 enum Command {
     Check,
     Screens,
@@ -32,6 +42,10 @@ enum Command {
     Do {
         actions: Vec<&'static ActionSpec>,
         target: Target,
+    },
+    Run {
+        target: Target,
+        config: ConfigChoice,
     },
     Help,
     Version,
@@ -42,6 +56,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         return Ok(Command::Help);
     };
     let mut target = Target::Frontmost;
+    let mut config = ConfigChoice::DefaultLocation;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -50,13 +65,20 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
                 let pid = pid.parse().map_err(|_| format!("PID 아님: {pid}"))?;
                 target = Target::Process(pid);
             }
+            "--config" => {
+                let path = args.next().ok_or("--config 뒤에 경로 필요")?;
+                config = ConfigChoice::File(PathBuf::from(path));
+            }
             _ if arg.starts_with('-') => return Err(format!("알 수 없는 옵션 {arg}")),
             _ => positional.push(arg),
         }
     }
-    let takes_target = matches!(name.as_str(), "frame" | "do");
+    let takes_target = matches!(name.as_str(), "frame" | "do" | "run");
     if !takes_target && target != Target::Frontmost {
         return Err(format!("{name} 은 --pid 를 받지 않음"));
+    }
+    if name != "run" && matches!(config, ConfigChoice::File(_)) {
+        return Err(format!("{name} 은 --config 를 받지 않음"));
     }
     let no_positional = |command: Command| {
         if positional.is_empty() {
@@ -69,6 +91,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         "check" => no_positional(Command::Check),
         "screens" => no_positional(Command::Screens),
         "frame" => no_positional(Command::Frame(target)),
+        "run" => no_positional(Command::Run { target, config }),
         "do" => {
             if positional.is_empty() {
                 return Err("do: 동작 이름 필요".into());
@@ -102,6 +125,7 @@ enum MoveError {
     FullScreen,
     NoDisplays,
     OneDisplay,
+    NoHistory(HistoryStep),
 }
 
 impl From<AxError> for MoveError {
@@ -117,22 +141,33 @@ impl fmt::Display for MoveError {
             MoveError::FullScreen => write!(f, "전체 화면 모드 창은 옮기지 않음"),
             MoveError::NoDisplays => write!(f, "디스플레이 없음"),
             MoveError::OneDisplay => write!(f, "옮겨 갈 다른 디스플레이 없음"),
+            MoveError::NoHistory(HistoryStep::Undo) => write!(f, "되돌릴 이동 없음"),
+            MoveError::NoHistory(HistoryStep::Redo) => write!(f, "다시 실행할 이동 없음"),
         }
     }
 }
 
 enum Outcome {
-    Moved,
+    Moved(Rect),
     AlreadyThere,
 }
 
-/// Performs actions on the target window.
+/// Performs actions on the target window and owns the move history.
 struct Mover {
     mtm: MainThreadMarker,
     target: Target,
+    history: History<ax::Window>,
 }
 
 impl Mover {
+    fn new(mtm: MainThreadMarker, target: Target) -> Mover {
+        Mover {
+            mtm,
+            target,
+            history: History::default(),
+        }
+    }
+
     fn perform(&mut self, action: Action) -> Result<Outcome, MoveError> {
         autoreleasepool(|_| self.perform_in_pool(action))
     }
@@ -147,35 +182,38 @@ impl Mover {
         let frames: Vec<Rect> = displays.iter().map(|d| d.frame).collect();
         let current = screens::to_cocoa(window.frame()?, primary_height);
         let source = geometry::display_index(current, &frames);
-        let (goal, dest) = match action {
-            Action::Place(placement) => (
-                geometry::place(placement, current, displays[source].visible),
-                source,
-            ),
+        let goal = match action {
+            Action::Place(placement) => {
+                geometry::place(placement, current, displays[source].visible)
+            }
             Action::MoveToDisplay(direction) => {
                 let dest = geometry::neighbor(source, displays.len(), direction)
                     .ok_or(MoveError::OneDisplay)?;
-                (
-                    geometry::move_to_display(current, displays[dest].visible),
-                    dest,
-                )
+                geometry::move_to_display(current, displays[dest].visible)
             }
-            Action::History(_) => unimplemented!("history arrives with the history module"),
+            Action::History(step) => self
+                .history
+                .step(&window, step, current)
+                .ok_or(MoveError::NoHistory(step))?,
         };
         if goal == current {
             return Ok(Outcome::AlreadyThere);
         }
         window.set_frame(screens::to_ax(goal, primary_height))?;
-        let moved = screens::to_cocoa(window.frame()?, primary_height);
-        if moved == goal {
-            return Ok(Outcome::Moved);
+        let mut moved = screens::to_cocoa(window.frame()?, primary_height);
+        if moved != goal {
+            let visible = displays[geometry::display_index(goal, &frames)].visible;
+            let inside = geometry::shift_inside(moved, visible);
+            if inside != moved {
+                let at = screens::to_ax(inside, primary_height);
+                window.set_position(at.x, at.y)?;
+                moved = inside;
+            }
         }
-        let inside = geometry::shift_inside(moved, displays[dest].visible);
-        if inside != moved {
-            let at = screens::to_ax(inside, primary_height);
-            window.set_position(at.x, at.y)?;
+        if !matches!(action, Action::History(_)) {
+            self.history.record(window, current);
         }
-        Ok(Outcome::Moved)
+        Ok(Outcome::Moved(moved))
     }
 }
 
@@ -186,6 +224,11 @@ fn without_negative_zero(v: f64) -> f64 {
 fn show(r: Rect) -> String {
     let n = without_negative_zero;
     format!("{} {} {} {}", n(r.x), n(r.y), n(r.w), n(r.h))
+}
+
+fn fail(message: impl fmt::Display) -> ExitCode {
+    eprintln!("jari: {message}");
+    ExitCode::from(EXIT_FAILURE)
 }
 
 fn require_permission() -> Result<(), ExitCode> {
@@ -199,6 +242,52 @@ fn require_permission() -> Result<(), ExitCode> {
 
 fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("main runs on the main thread")
+}
+
+fn load_shortcuts(choice: ConfigChoice) -> Result<(Vec<Shortcut>, Origin), ExitCode> {
+    match choice {
+        ConfigChoice::File(path) => config::load_file(&path)
+            .map(|shortcuts| (shortcuts, Origin::File(path)))
+            .map_err(fail),
+        ConfigChoice::DefaultLocation => {
+            let home = std::env::var_os("HOME").ok_or_else(|| fail("HOME 미설정"))?;
+            let (own, spectacle) = config::default_paths(Path::new(&home));
+            config::load_or_import(&own, &spectacle).map_err(fail)
+        }
+    }
+}
+
+fn describe(origin: &Origin) -> String {
+    match origin {
+        Origin::File(path) => path.display().to_string(),
+        Origin::ImportedFromSpectacle { from, to } => {
+            format!("{} 에서 가져와 {} 생성", from.display(), to.display())
+        }
+        Origin::Defaults => "기본값(설정 파일 없음)".into(),
+    }
+}
+
+fn listen(target: Target, choice: ConfigChoice) -> Result<(), ExitCode> {
+    let (shortcuts, origin) = load_shortcuts(choice)?;
+    let mtm = main_thread();
+    let mut mover = Mover::new(mtm, target);
+    let origin = describe(&origin);
+    let mut on_event = |event: Event| match event {
+        Event::Refused(shortcut, status) => eprintln!(
+            "jari: {} {} 등록 실패(다른 앱이 사용 중일 수 있음, OSStatus {status})",
+            shortcut.spec.config_name, shortcut.binding
+        ),
+        Event::Registered(count) => println!("단축키 {count}개 등록, 대기 중 ({origin})"),
+        Event::Pressed(shortcut) => {
+            let name = shortcut.spec.config_name;
+            match mover.perform(shortcut.spec.action) {
+                Ok(Outcome::Moved(r)) => println!("{name} {}", show(r)),
+                Ok(Outcome::AlreadyThere) => println!("{name} 그대로"),
+                Err(e) => println!("{name} 실패: {e}"),
+            }
+        }
+    };
+    hotkeys::listen(mtm, &shortcuts, &mut on_event).map_err(fail)
 }
 
 fn run(command: Command) -> Result<(), ExitCode> {
@@ -218,24 +307,21 @@ fn run(command: Command) -> Result<(), ExitCode> {
             require_permission()?;
             let displays = screens::displays(main_thread());
             let primary_height = displays.first().map_or(0.0, |d| d.frame.h);
-            let frame = ax::window(target).and_then(|w| w.frame()).map_err(|e| {
-                eprintln!("jari: {e}");
-                ExitCode::from(EXIT_FAILURE)
-            })?;
+            let frame = ax::window(target).and_then(|w| w.frame()).map_err(fail)?;
             println!("{}", show(screens::to_cocoa(frame, primary_height)));
         }
         Command::Do { actions, target } => {
             require_permission()?;
-            let mut mover = Mover {
-                mtm: main_thread(),
-                target,
-            };
+            let mut mover = Mover::new(main_thread(), target);
             for spec in actions {
-                if let Err(e) = mover.perform(spec.action) {
-                    eprintln!("jari: {}: {e}", spec.cli_name);
-                    return Err(ExitCode::from(EXIT_FAILURE));
-                }
+                mover
+                    .perform(spec.action)
+                    .map_err(|e| fail(format!("{}: {e}", spec.cli_name)))?;
             }
+        }
+        Command::Run { target, config } => {
+            require_permission()?;
+            listen(target, config)?;
         }
     }
     Ok(())

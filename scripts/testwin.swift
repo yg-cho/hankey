@@ -4,6 +4,9 @@
 //                                               content rect, exits after <seconds>
 //   testwin key <F-key code, decimal> [ctrl] [alt] [shift] [cmd]
 //                                               posts one key press and release
+//   testwin cpu <pid>                           CPU time (user + system) of <pid>, µs
+//   testwin idle <seconds>                      an AppKit app with no window that does
+//                                               nothing, exits after <seconds>
 import AppKit
 
 func fail(_ message: String) -> Never {
@@ -58,6 +61,28 @@ case "key":
         usleep(20_000)
     }
 
+case "cpu":
+    guard args.count == 3, let pid = Int32(args[2]) else { fail("usage: testwin cpu <pid>") }
+    var info = rusage_info_v4()
+    let status = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+        }
+    }
+    guard status == 0 else { fail("proc_pid_rusage failed for \(pid)") }
+    // The rusage CPU times count mach absolute time units, not nanoseconds.
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    let ticks = info.ri_user_time + info.ri_system_time
+    print(ticks * UInt64(timebase.numer) / UInt64(timebase.denom) / 1000)
+
+case "idle":
+    guard args.count == 3, let seconds = Double(args[2]) else { fail("usage: testwin idle <seconds>") }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
+    app.run()
+
 default:
-    fail("usage: testwin window ... | testwin key ...")
+    fail("usage: testwin window ... | testwin key ... | testwin cpu ... | testwin idle ...")
 }

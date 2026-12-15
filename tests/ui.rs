@@ -3,7 +3,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 use ratatui::text::Span;
-use salpi::app::{Action, App, Key, Request, Target, update};
+use salpi::app::{Action, App, Key, Request, Selection, Target, update};
 use salpi::collect::{
     Cpu, Disk, IoRate, Mem, NetRate, Pressure, Proc, ProcDetail, RunState, Snapshot,
 };
@@ -16,7 +16,7 @@ fn readable(pid: u32, name: &str, cpu: f32, mem: u64, state: RunState) -> Proc {
     Proc {
         pid,
         name: name.to_string(),
-        detail: Some(ProcDetail {
+        readable: Some(ProcDetail {
             parent: Some(1),
             user: "ygcho".to_string(),
             cpu,
@@ -47,8 +47,8 @@ fn snapshot() -> Snapshot {
             readable(42, "Safari", 50.0, 2 * GB, RunState::Run),
             readable(77, "mds", 20.0, 100 * 1024 * 1024, RunState::Run),
             readable(420, "sleep", 0.0, 1024 * 1024, RunState::Stop),
-            Proc { pid: 88, name: "WindowServer".to_string(), detail: None },
-            Proc { pid: 9, name: "kernel_task".to_string(), detail: None },
+            Proc { pid: 88, name: "WindowServer".to_string(), readable: None },
+            Proc { pid: 9, name: "kernel_task".to_string(), readable: None },
         ],
     }
 }
@@ -165,7 +165,7 @@ fn wide_screen_lists_processes_and_hides_unreadable() {
 fn selected_row_is_highlighted() {
     let snap = snapshot();
     let mut app = app_on(&snap);
-    app.selected = Some(77);
+    app.selection = Selection::Pid(77);
     let buf = render(100, 30, &mut app, &snap);
     let highlighted = |row: usize| {
         let y = row as u16;
@@ -238,7 +238,7 @@ fn tiny_screen_asks_for_a_bigger_window() {
 fn confirm_window_names_process_and_signal() {
     let snap = snapshot();
     let mut app = app_on(&snap);
-    app.selected = Some(420);
+    app.selection = Selection::Pid(420);
     update(&mut app, Key::Char('x'), &snap);
     let text = screen(&render(100, 30, &mut app, &snap));
     assert!(text.contains("sleep(420)"), "{text}");

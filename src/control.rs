@@ -46,21 +46,23 @@ pub fn apply(req: &Request) -> Result<(), ControlError> {
     // kill(2) reads 0 and negative pids as process groups; check_pid and this
     // conversion keep both out.
     let raw = i32::try_from(pid).map_err(|_| ControlError::Gone)?;
-    let current = kernel_info(pid).map_err(from_errno)?;
+    let current = kernel_info(pid)?;
     if current.start_time != req.target.start_time {
         return Err(ControlError::Changed);
     }
     if unsafe { libc::kill(raw, req.action.spec().signal) } == 0 {
         Ok(())
     } else {
-        Err(from_errno(io::Error::last_os_error().raw_os_error().unwrap_or(0)))
+        Err(io::Error::last_os_error().into())
     }
 }
 
-fn from_errno(code: i32) -> ControlError {
-    match code {
-        libc::EPERM => ControlError::PermissionDenied,
-        libc::ESRCH => ControlError::Gone,
-        n => ControlError::Os(n),
+impl From<io::Error> for ControlError {
+    fn from(err: io::Error) -> Self {
+        match err.raw_os_error().unwrap_or(0) {
+            libc::EPERM => Self::PermissionDenied,
+            libc::ESRCH => Self::Gone,
+            n => Self::Os(n),
+        }
     }
 }

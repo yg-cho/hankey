@@ -1,4 +1,4 @@
-use salpi::app::{Action, App, Effect, Key, Mode, Request, SortKey, Target, rows, update};
+use salpi::app::{Action, App, Effect, Key, Mode, Request, Selection, SortKey, Target, rows, update};
 use salpi::collect::{Proc, ProcDetail, RunState, Snapshot};
 use salpi::control::ControlError;
 
@@ -10,7 +10,7 @@ fn readable(pid: u32, name: &str, cpu: f32, mem: u64, parent: u32) -> Proc {
     Proc {
         pid,
         name: name.to_string(),
-        detail: Some(ProcDetail {
+        readable: Some(ProcDetail {
             parent: Some(parent),
             user: "me".to_string(),
             cpu,
@@ -22,7 +22,7 @@ fn readable(pid: u32, name: &str, cpu: f32, mem: u64, parent: u32) -> Proc {
 }
 
 fn unreadable(pid: u32, name: &str) -> Proc {
-    Proc { pid, name: name.to_string(), detail: None }
+    Proc { pid, name: name.to_string(), readable: None }
 }
 
 fn snapshot() -> Snapshot {
@@ -68,7 +68,7 @@ fn type_text(app: &mut App, snap: &Snapshot, text: &str) {
 }
 
 fn select(app: &mut App, snap: &Snapshot, pid: u32) {
-    app.selected = Some(pid);
+    app.selection = Selection::Pid(pid);
     app.sync(snap);
 }
 
@@ -81,7 +81,7 @@ fn default_order_is_cpu_descending_with_unreadable_hidden() {
     let snap = snapshot();
     let app = app_on(&snap);
     assert_eq!(pids(&app, &snap), vec![42, 77, TERMINAL, SELF, 1, SHELL, 420]);
-    assert_eq!(app.selected, None);
+    assert_eq!(app.selection, Selection::Top);
     assert_eq!(app.current(&rows(&app, &snap)), Some(42));
 }
 
@@ -92,7 +92,7 @@ fn top_row_stays_current_until_the_user_moves() {
     let mut next = snapshot();
     for p in &mut next.procs {
         if p.pid == 420 {
-            p.detail.as_mut().unwrap().cpu = 99.0;
+            p.readable.as_mut().unwrap().cpu = 99.0;
         }
     }
     app.sync(&next);
@@ -100,9 +100,9 @@ fn top_row_stays_current_until_the_user_moves() {
     assert_eq!(app.scroll, 0);
 
     update(&mut app, Key::Down, &next);
-    assert_eq!(app.selected, Some(42));
+    assert_eq!(app.selection, Selection::Pid(42));
     app.sync(&snap);
-    assert_eq!(app.selected, Some(42));
+    assert_eq!(app.selection, Selection::Pid(42));
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn unmoved_selection_confirms_every_action_and_pins_the_top_row() {
         let mut app = app_on(&snap);
         assert_eq!(update(&mut app, Key::Char(action.spec().key), &snap), None);
         assert_eq!(app.mode, Mode::Confirm(Request { target: target(42, "Safari"), action }));
-        assert_eq!(app.selected, Some(42));
+        assert_eq!(app.selection, Selection::Pid(42));
     }
 }
 
@@ -271,7 +271,7 @@ fn confirm_from_unmoved_selection_applies_to_the_pinned_pid_after_resort() {
     let mut next = snapshot();
     for p in &mut next.procs {
         if p.pid == 420 {
-            p.detail.as_mut().unwrap().cpu = 99.0;
+            p.readable.as_mut().unwrap().cpu = 99.0;
         }
     }
     app.sync(&next);
@@ -280,7 +280,7 @@ fn confirm_from_unmoved_selection_applies_to_the_pinned_pid_after_resort() {
         update(&mut app, Key::Char('y'), &next),
         Some(Effect::Apply(Request { target: target(42, "Safari"), action: Action::Suspend }))
     );
-    assert_eq!(app.selected, Some(42));
+    assert_eq!(app.selection, Selection::Pid(42));
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn selection_follows_pid_across_resort() {
     select(&mut app, &snap, 77);
     update(&mut app, Key::Char('s'), &snap);
     update(&mut app, Key::Char('r'), &snap);
-    assert_eq!(app.selected, Some(77));
+    assert_eq!(app.selection, Selection::Pid(77));
 }
 
 #[test]
@@ -345,16 +345,16 @@ fn selection_follows_pid_across_refresh() {
     let mut next = snapshot();
     for p in &mut next.procs {
         if p.pid == 77 {
-            p.detail.as_mut().unwrap().cpu = 0.1;
+            p.readable.as_mut().unwrap().cpu = 0.1;
         }
     }
     app.sync(&next);
-    assert_eq!(app.selected, Some(77));
+    assert_eq!(app.selection, Selection::Pid(77));
     assert_ne!(pids(&app, &next)[1], 77);
     assert_eq!(update(&mut app, Key::Down, &next), None);
     let order = pids(&app, &next);
     let at = order.iter().position(|&p| p == 77).unwrap();
-    assert_eq!(app.selected, Some(order[at + 1]));
+    assert_eq!(app.selection, Selection::Pid(order[at + 1]));
 }
 
 #[test]
@@ -367,12 +367,12 @@ fn vanished_selection_moves_to_same_row() {
     let mut next = snapshot();
     next.procs.retain(|p| p.pid != TERMINAL);
     app.sync(&next);
-    assert_eq!(app.selected, Some(pids(&app, &next)[2]));
+    assert_eq!(app.selection, Selection::Pid(pids(&app, &next)[2]));
 
     let mut tail = snapshot();
     tail.procs.retain(|p| p.pid == 42 || p.pid == 77);
     app.sync(&tail);
-    assert_eq!(app.selected, Some(77));
+    assert_eq!(app.selection, Selection::Pid(77));
 }
 
 #[test]
@@ -382,7 +382,7 @@ fn empty_rows_clear_selection() {
     update(&mut app, Key::Char('/'), &snap);
     type_text(&mut app, &snap, "nothing-matches");
     update(&mut app, Key::Enter, &snap);
-    assert_eq!(app.selected, None);
+    assert_eq!(app.selection, Selection::Top);
     assert_eq!(update(&mut app, Key::Char('x'), &snap), None);
     assert_eq!(app.mode, Mode::Browse);
     assert_eq!(app.status, None);
@@ -394,23 +394,23 @@ fn movement_keys() {
     let mut app = app_on(&snap);
     let order = pids(&app, &snap);
     press(&mut app, &snap, &[Key::Char('j'), Key::Down]);
-    assert_eq!(app.selected, Some(order[2]));
+    assert_eq!(app.selection, Selection::Pid(order[2]));
     update(&mut app, Key::Char('k'), &snap);
-    assert_eq!(app.selected, Some(order[1]));
+    assert_eq!(app.selection, Selection::Pid(order[1]));
     update(&mut app, Key::Up, &snap);
     update(&mut app, Key::Up, &snap);
-    assert_eq!(app.selected, Some(order[0]));
+    assert_eq!(app.selection, Selection::Pid(order[0]));
     update(&mut app, Key::Char('G'), &snap);
-    assert_eq!(app.selected, Some(order[6]));
+    assert_eq!(app.selection, Selection::Pid(order[6]));
     update(&mut app, Key::Char('g'), &snap);
-    assert_eq!(app.selected, Some(order[0]));
+    assert_eq!(app.selection, Selection::Pid(order[0]));
     update(&mut app, Key::PageDown, &snap);
-    assert_eq!(app.selected, Some(order[3]));
+    assert_eq!(app.selection, Selection::Pid(order[3]));
     update(&mut app, Key::PageDown, &snap);
     update(&mut app, Key::PageDown, &snap);
-    assert_eq!(app.selected, Some(order[6]));
+    assert_eq!(app.selection, Selection::Pid(order[6]));
     update(&mut app, Key::PageUp, &snap);
-    assert_eq!(app.selected, Some(order[3]));
+    assert_eq!(app.selection, Selection::Pid(order[3]));
 }
 
 #[test]

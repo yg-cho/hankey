@@ -33,7 +33,7 @@ impl Drop for SleepChild {
 fn target_of(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32) -> Target {
     sampler.refresh_processes(snap);
     let proc = snap.procs.iter().find(|p| p.pid == pid).expect("child in snapshot");
-    let detail = proc.detail.as_ref().expect("own child is readable");
+    let detail = proc.readable.as_ref().expect("own child is readable");
     Target { pid, start_time: detail.start_time, name: proc.name.clone() }
 }
 
@@ -45,7 +45,7 @@ fn wait_for_state(sampler: &mut Sampler, snap: &mut Snapshot, pid: u32, want: Ru
             .procs
             .iter()
             .find(|p| p.pid == pid)
-            .and_then(|p| p.detail.as_ref())
+            .and_then(|p| p.readable.as_ref())
             .map(|d| d.state);
         if state == Some(want) {
             return;

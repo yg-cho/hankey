@@ -12,8 +12,12 @@ use crate::history::{History, Ring};
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 8;
 const WIDE: u16 = 100;
-const PANEL_HEIGHT: u16 = 7;
-const TABLE_CHROME: u16 = 3;
+const BORDER_ROWS: u16 = 2;
+const PANEL_TEXT_ROWS: u16 = 3;
+const PANEL_TREND_ROWS: u16 = 2;
+const PANEL_HEIGHT: u16 = BORDER_ROWS + PANEL_TEXT_ROWS + PANEL_TREND_ROWS;
+const TABLE_HEADER_ROWS: u16 = 1;
+const TABLE_CHROME: u16 = BORDER_ROWS + TABLE_HEADER_ROWS;
 const MIN_TABLE_ROWS: u16 = 5;
 
 const DIM: Style = Style::new().fg(Color::DarkGray);
@@ -183,7 +187,7 @@ fn right(text: String) -> Line<'static> {
 }
 
 fn process_row(p: &Proc, selected: bool) -> Row<'static> {
-    let row = match &p.detail {
+    let row = match &p.readable {
         Some(d) => Row::new(vec![
             right(p.pid.to_string()),
             Line::from(p.name.clone()),
@@ -209,7 +213,7 @@ fn process_table(frame: &mut Frame, area: Rect, app: &App, snap: &Snapshot) {
     let rows = app::rows(app, snap);
     let arrow = if app.descending() { "↓" } else { "↑" };
     let mut title = format!(" 프로세스 {}개 · 정렬 {} {arrow}", rows.len(), app.sort.label());
-    let hidden = snap.procs.iter().filter(|p| p.detail.is_none()).count();
+    let hidden = snap.procs.iter().filter(|p| p.readable.is_none()).count();
     if !app.show_unreadable && hidden > 0 {
         title.push_str(&format!(" · 조회 불가 {hidden}개 숨김"));
     }

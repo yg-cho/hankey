@@ -55,7 +55,7 @@ fn sample_includes_own_process_with_details() {
 
     let me = std::process::id();
     let own = snap.procs.iter().find(|p| p.pid == me).expect("own pid in snapshot");
-    let detail = own.detail.as_ref().expect("own process is readable");
+    let detail = own.readable.as_ref().expect("own process is readable");
     assert!(!detail.user.is_empty());
     assert!(detail.start_time > 0);
     assert!(detail.mem > 0);
@@ -71,7 +71,7 @@ fn process_memory_is_physical_footprint() {
     let own_mem = |sampler: &mut Sampler, snap: &mut Snapshot| {
         sampler.refresh_processes(snap);
         let me = std::process::id();
-        snap.procs.iter().find(|p| p.pid == me).and_then(|p| p.detail.as_ref()).expect("own detail").mem
+        snap.procs.iter().find(|p| p.pid == me).and_then(|p| p.readable.as_ref()).expect("own detail").mem
     };
     let touch = |ptr: *const u8, len: usize| {
         let sum = (0..len).step_by(4096).map(|i| unsafe { ptr.add(i).read_volatile() } as u64).sum::<u64>();
@@ -156,5 +156,5 @@ fn other_users_processes_carry_no_detail() {
 
     let launchd = snap.procs.iter().find(|p| p.pid == 1).expect("launchd listed");
     assert!(!launchd.name.is_empty());
-    assert_eq!(launchd.detail, None);
+    assert_eq!(launchd.readable, None);
 }

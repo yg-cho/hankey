@@ -140,6 +140,12 @@ impl SortKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    Top,
+    Pid(u32),
+}
+
 #[derive(Debug, Clone)]
 pub struct App {
     pub mode: Mode,
@@ -147,11 +153,11 @@ pub struct App {
     pub sort: SortKey,
     pub reverse: bool,
     pub show_unreadable: bool,
-    pub selected: Option<u32>,
+    pub selection: Selection,
     pub scroll: usize,
     pub page: usize,
     pub status: Option<String>,
-    row: usize,
+    fallback_row: usize,
     self_pid: u32,
 }
 
@@ -163,11 +169,11 @@ impl App {
             sort: SortKey::Cpu,
             reverse: false,
             show_unreadable: false,
-            selected: None,
+            selection: Selection::Top,
             scroll: 0,
             page: 1,
             status: None,
-            row: 0,
+            fallback_row: 0,
             self_pid,
         }
     }
@@ -177,25 +183,29 @@ impl App {
     }
 
     pub fn current(&self, rows: &[&Proc]) -> Option<u32> {
-        self.selected.or_else(|| rows.first().map(|p| p.pid))
+        match self.selection {
+            Selection::Top => rows.first().map(|p| p.pid),
+            Selection::Pid(pid) => Some(pid),
+        }
     }
 
     pub fn sync(&mut self, snap: &Snapshot) {
         let rows = rows(self, snap);
         let Some(last) = rows.len().checked_sub(1) else {
-            self.selected = None;
-            self.row = 0;
+            self.selection = Selection::Top;
+            self.fallback_row = 0;
             self.scroll = 0;
             return;
         };
-        let row = match self.selected {
-            None => 0,
-            Some(pid) => rows.iter().position(|p| p.pid == pid).unwrap_or(self.row.min(last)),
+        let row = match self.selection {
+            Selection::Top => 0,
+            Selection::Pid(pid) => {
+                let row = rows.iter().position(|p| p.pid == pid).unwrap_or(self.fallback_row.min(last));
+                self.selection = Selection::Pid(rows[row].pid);
+                row
+            }
         };
-        self.row = row;
-        if self.selected.is_some() {
-            self.selected = Some(rows[row].pid);
-        }
+        self.fallback_row = row;
         let page = self.page.max(1);
         self.scroll = self.scroll.clamp(row.saturating_sub(page - 1), row).min(rows.len().saturating_sub(page));
     }
@@ -235,7 +245,7 @@ pub fn rows<'a>(app: &App, snap: &'a Snapshot) -> Vec<&'a Proc> {
     let mut rows: Vec<&Proc> = snap
         .procs
         .iter()
-        .filter(|p| app.show_unreadable || p.detail.is_some())
+        .filter(|p| app.show_unreadable || p.readable.is_some())
         .filter(|p| {
             needle.is_empty() || p.name.to_lowercase().contains(&needle) || p.pid.to_string() == needle
         })
@@ -245,11 +255,11 @@ pub fn rows<'a>(app: &App, snap: &'a Snapshot) -> Vec<&'a Proc> {
 }
 
 fn compare(app: &App, a: &Proc, b: &Proc) -> Ordering {
-    let unreadable = |p: &Proc| p.detail.is_none();
+    let unreadable = |p: &Proc| p.readable.is_none();
     unreadable(a)
         .cmp(&unreadable(b))
         .then_with(|| {
-            let natural = match (app.sort, &a.detail, &b.detail) {
+            let natural = match (app.sort, &a.readable, &b.readable) {
                 (SortKey::Cpu, Some(x), Some(y)) => y.cpu.total_cmp(&x.cpu),
                 (SortKey::Mem, Some(x), Some(y)) => y.mem.cmp(&x.mem),
                 (SortKey::Name, ..) => lowercase(&a.name).cmp(lowercase(&b.name)),
@@ -305,7 +315,10 @@ fn filter_input(app: &mut App, key: Key, snap: &Snapshot) {
 fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
     let rows = rows(app, snap);
     let Some(last) = rows.len().checked_sub(1) else { return };
-    let row = app.selected.and_then(|pid| rows.iter().position(|p| p.pid == pid)).unwrap_or(0);
+    let row = match app.selection {
+        Selection::Top => 0,
+        Selection::Pid(pid) => rows.iter().position(|p| p.pid == pid).unwrap_or(0),
+    };
     let page = app.page.max(1);
     let row = match key {
         Key::Up | Key::Char('k') => row.saturating_sub(1),
@@ -316,13 +329,13 @@ fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
         Key::End | Key::Char('G') => last,
         _ => return,
     };
-    app.selected = Some(rows[row].pid);
+    app.selection = Selection::Pid(rows[row].pid);
 }
 
 fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> {
-    let unmoved = app.selected.is_none();
+    let confirm = needs_confirmation(spec, app.selection);
     let pid = app.current(&rows(app, snap))?;
-    app.selected = Some(pid);
+    app.selection = Selection::Pid(pid);
     let proc = snap.procs.iter().find(|p| p.pid == pid)?;
     match target_for(app.self_pid, proc, spec.action, snap) {
         Err(e) => {
@@ -331,7 +344,7 @@ fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> 
         }
         Ok(target) => {
             let req = Request { target, action: spec.action };
-            if spec.confirm || unmoved {
+            if confirm {
                 app.mode = Mode::Confirm(req);
                 None
             } else {
@@ -341,9 +354,13 @@ fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> 
     }
 }
 
+fn needs_confirmation(spec: &ActionSpec, selection: Selection) -> bool {
+    spec.confirm || selection == Selection::Top
+}
+
 fn target_for(self_pid: u32, proc: &Proc, action: Action, snap: &Snapshot) -> Result<Target, ControlError> {
     control::check_pid(proc.pid, self_pid)?;
-    let detail = proc.detail.as_ref().ok_or(ControlError::Unreadable)?;
+    let detail = proc.readable.as_ref().ok_or(ControlError::Unreadable)?;
     if action == Action::Suspend && is_ancestor(snap, self_pid, proc.pid) {
         return Err(ControlError::Ancestor);
     }
@@ -352,15 +369,9 @@ fn target_for(self_pid: u32, proc: &Proc, action: Action, snap: &Snapshot) -> Re
 
 fn is_ancestor(snap: &Snapshot, self_pid: u32, pid: u32) -> bool {
     let parent_of = |child: u32| {
-        snap.procs.iter().find(|p| p.pid == child).and_then(|p| p.detail.as_ref()?.parent)
+        snap.procs.iter().find(|p| p.pid == child).and_then(|p| p.readable.as_ref()?.parent)
     };
-    let mut current = parent_of(self_pid);
-    for _ in 0..snap.procs.len() {
-        match current {
-            Some(p) if p == pid => return true,
-            Some(p) => current = parent_of(p),
-            None => return false,
-        }
-    }
-    false
+    let ancestors = std::iter::successors(parent_of(self_pid), |&p| parent_of(p));
+    let longest_acyclic_chain = snap.procs.len();
+    ancestors.take(longest_acyclic_chain).any(|p| p == pid)
 }

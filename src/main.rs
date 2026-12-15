@@ -68,11 +68,16 @@ fn to_key(event: KeyEvent) -> Option<Key> {
     })
 }
 
-fn run(terminal: &mut DefaultTerminal, mut sampler: Sampler, interval: Duration) -> io::Result<()> {
+fn warm_up(sampler: &mut Sampler) -> Snapshot {
     let mut snap = Snapshot::default();
+    sampler.sample(&mut snap);
+    snap
+}
+
+fn run(terminal: &mut DefaultTerminal, mut sampler: Sampler, interval: Duration) -> io::Result<()> {
+    let mut snap = warm_up(&mut sampler);
     let mut hist = History::default();
     let mut app = App::new(std::process::id());
-    sampler.sample(&mut snap);
     let mut next_sample = Instant::now() + interval;
 
     loop {

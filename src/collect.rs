@@ -75,7 +75,7 @@ pub struct NetRate {
 pub struct Proc {
     pub pid: u32,
     pub name: String,
-    pub detail: Option<ProcDetail>,
+    pub readable: Option<ProcDetail>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +128,9 @@ pub fn per_second(bytes: u64, elapsed: Duration) -> u64 {
     (bytes as f64 / secs).round() as u64
 }
 
+const VOLUME_LIST_EVERY_TICKS: u64 = 10;
+const PROCESS_LIST_EVERY_TICKS: u64 = 2;
+
 pub struct Sampler {
     sys: System,
     disks: Disks,
@@ -159,7 +162,7 @@ impl Sampler {
         self.sys.refresh_memory();
         // Listing volumes costs about 40 ms (a CoreFoundation property query per
         // mount) and space changes slowly. The IOKit byte counters are cheap.
-        if self.tick.is_multiple_of(10) {
+        if self.tick.is_multiple_of(VOLUME_LIST_EVERY_TICKS) {
             self.disks.refresh(true);
         } else {
             for d in &mut self.disks {
@@ -212,7 +215,7 @@ impl Sampler {
         }
         snap.net = NetRate { rx: per_second(rx, elapsed), tx: per_second(tx, elapsed) };
 
-        if self.tick.is_multiple_of(2) {
+        if self.tick.is_multiple_of(PROCESS_LIST_EVERY_TICKS) {
             self.refresh_processes(snap);
         }
         self.tick += 1;
@@ -228,7 +231,7 @@ impl Sampler {
             let pid = p.pid().as_u32();
             // sysinfo leaves the uid unset exactly when the kernel refused the
             // process info, which is the "name only" case.
-            let detail = p.user_id().map(|uid| ProcDetail {
+            let readable = p.user_id().map(|uid| ProcDetail {
                 parent: p.parent().map(|pp| pp.as_u32()),
                 user: user_name(users, **uid),
                 cpu: p.cpu_usage(),
@@ -236,7 +239,7 @@ impl Sampler {
                 state: kernel_info(pid).map_or(RunState::Unknown, |k| RunState::from_kernel(k.status)),
                 start_time: p.start_time(),
             });
-            Proc { pid, name: p.name().to_string_lossy().into_owned(), detail }
+            Proc { pid, name: p.name().to_string_lossy().into_owned(), readable }
         }));
     }
 }
@@ -246,8 +249,9 @@ pub(crate) struct KernelInfo {
     pub start_time: u64,
 }
 
-pub(crate) fn kernel_info(pid: u32) -> Result<KernelInfo, i32> {
-    let pid = i32::try_from(pid).map_err(|_| libc::ESRCH)?;
+pub(crate) fn kernel_info(pid: u32) -> io::Result<KernelInfo> {
+    let no_such_process = || io::Error::from_raw_os_error(libc::ESRCH);
+    let pid = i32::try_from(pid).map_err(|_| no_such_process())?;
     let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
     let size = mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let n = unsafe {
@@ -256,7 +260,11 @@ pub(crate) fn kernel_info(pid: u32) -> Result<KernelInfo, i32> {
     if n == size {
         Ok(KernelInfo { status: info.pbi_status, start_time: info.pbi_start_tvsec })
     } else {
-        Err(io::Error::last_os_error().raw_os_error().filter(|&e| e != 0).unwrap_or(libc::ESRCH))
+        let err = io::Error::last_os_error();
+        Err(match err.raw_os_error() {
+            Some(0) | None => no_such_process(),
+            Some(_) => err,
+        })
     }
 }
 

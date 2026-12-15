@@ -1,5 +1,6 @@
 use jari::action::{self, Action, ActionSpec, HistoryStep};
 use jari::ax::{self, AxError, Target};
+use jari::bar;
 use jari::config::{self, Origin, Shortcut};
 use jari::geometry::{self, Rect};
 use jari::history::History;
@@ -7,13 +8,17 @@ use jari::hotkeys::{self, Event};
 use jari::screens;
 use objc2::MainThreadMarker;
 use objc2::rc::autoreleasepool;
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use std::cell::RefCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 const USAGE: &str = "\
 usage:
-  jari run [--pid <PID>] [--config <path>]   단축키 대기
+  jari run [--pid <PID>] [--config <path>] [--faceless]
+                                             단축키 대기, 메뉴바 항목 표시
   jari do <action>... [--pid <PID>]          동작을 차례로 실행 후 종료
   jari frame [--pid <PID>]                   대상 창 위치 · 크기(Cocoa 좌표)
   jari screens                               디스플레이별 영역(Cocoa 좌표)
@@ -21,6 +26,7 @@ usage:
 
 --pid: 맨 앞 창 대신 그 프로세스의 창을 대상으로 함
 --config: 기본 설정 파일 대신 그 파일의 단축키 사용
+--faceless: 메뉴바 항목 없이 실행
 
 actions:";
 
@@ -46,6 +52,7 @@ enum Command {
     Run {
         target: Target,
         config: ConfigChoice,
+        faceless: bool,
     },
     Help,
     Version,
@@ -57,6 +64,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     };
     let mut target = Target::Frontmost;
     let mut config = ConfigChoice::DefaultLocation;
+    let mut faceless = false;
     let mut positional = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -69,6 +77,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
                 let path = args.next().ok_or("--config 뒤에 경로 필요")?;
                 config = ConfigChoice::File(PathBuf::from(path));
             }
+            "--faceless" => faceless = true,
             _ if arg.starts_with('-') => return Err(format!("알 수 없는 옵션 {arg}")),
             _ => positional.push(arg),
         }
@@ -79,6 +88,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
     }
     if name != "run" && matches!(config, ConfigChoice::File(_)) {
         return Err(format!("{name} 은 --config 를 받지 않음"));
+    }
+    if name != "run" && faceless {
+        return Err(format!("{name} 은 --faceless 를 받지 않음"));
     }
     let no_positional = |command: Command| {
         if positional.is_empty() {
@@ -91,7 +103,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Command, String>
         "check" => no_positional(Command::Check),
         "screens" => no_positional(Command::Screens),
         "frame" => no_positional(Command::Frame(target)),
-        "run" => no_positional(Command::Run { target, config }),
+        "run" => no_positional(Command::Run {
+            target,
+            config,
+            faceless,
+        }),
         "do" => {
             if positional.is_empty() {
                 return Err("do: 동작 이름 필요".into());
@@ -285,10 +301,27 @@ fn describe(origin: &Origin) -> String {
     }
 }
 
-fn listen(target: Target, choice: ConfigChoice) -> Result<(), ExitCode> {
+fn listen(target: Target, choice: ConfigChoice, faceless: bool) -> Result<(), ExitCode> {
     let (shortcuts, origin) = load_shortcuts(choice)?;
     let mtm = main_thread();
-    let mut mover = Mover::new(mtm, target);
+    let mover = RefCell::new(Mover::new(mtm, target));
+    let perform: bar::Perform = Rc::new(move |spec: &'static ActionSpec| {
+        println!(
+            "{}",
+            press(ax::is_trusted(), spec.config_name, || {
+                mover.borrow_mut().perform(spec.action)
+            })
+        );
+    });
+    let app = NSApplication::sharedApplication(mtm);
+    let _bar = if faceless {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
+        None
+    } else {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let config = origin.file().map(Path::to_path_buf);
+        Some(bar::show(mtm, &shortcuts, config, perform.clone()))
+    };
     let origin = describe(&origin);
     let mut on_event = |event: Event| match event {
         Event::Refused(shortcut, status) => eprintln!(
@@ -296,12 +329,7 @@ fn listen(target: Target, choice: ConfigChoice) -> Result<(), ExitCode> {
             shortcut.spec.config_name, shortcut.binding
         ),
         Event::Registered(count) => println!("단축키 {count}개 등록, 대기 중 ({origin})"),
-        Event::Pressed(shortcut) => println!(
-            "{}",
-            press(ax::is_trusted(), shortcut.spec.config_name, || {
-                mover.perform(shortcut.spec.action)
-            })
-        ),
+        Event::Pressed(shortcut) => perform(shortcut.spec),
     };
     hotkeys::listen(mtm, &shortcuts, &mut on_event).map_err(fail)
 }
@@ -335,14 +363,18 @@ fn run(command: Command) -> Result<(), ExitCode> {
                     .map_err(|e| fail(format!("{}: {e}", spec.cli_name)))?;
             }
         }
-        Command::Run { target, config } => {
+        Command::Run {
+            target,
+            config,
+            faceless,
+        } => {
             if ax::is_trusted() {
                 eprintln!("{PERMISSION_PRESENT}");
             } else {
                 ax::prompt_for_trust();
                 eprintln!("{PERMISSION_HELP}");
             }
-            listen(target, config)?;
+            listen(target, config, faceless)?;
         }
     }
     Ok(())

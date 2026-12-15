@@ -1,6 +1,6 @@
 use crate::config::Shortcut;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+use objc2_app_kit::NSApplication;
 use std::ffi::c_void;
 use std::fmt;
 use std::marker::PhantomData;
@@ -226,8 +226,6 @@ pub fn listen<'a>(
 
     // Carbon delivers hotkey events only to a process that pulls window server events;
     // a bare CFRunLoop never sees them.
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
-    app.run();
+    NSApplication::sharedApplication(mtm).run();
     Ok(())
 }

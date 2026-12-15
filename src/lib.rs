@@ -1,5 +1,6 @@
 pub mod action;
 pub mod ax;
+pub mod bar;
 pub mod config;
 pub mod geometry;
 pub mod history;

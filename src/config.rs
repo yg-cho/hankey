@@ -49,6 +49,15 @@ pub enum Origin {
     Defaults,
 }
 
+impl Origin {
+    pub fn file(&self) -> Option<&Path> {
+        match self {
+            Origin::File(path) | Origin::ImportedFromSpectacle { to: path, .. } => Some(path),
+            Origin::Defaults => None,
+        }
+    }
+}
+
 pub fn parse(json: &str) -> Result<Vec<Shortcut>, ConfigError> {
     let entries: Vec<Entry> = serde_json::from_str(json).map_err(ConfigError::Json)?;
     let mut shortcuts: Vec<Shortcut> = Vec::new();

@@ -15,7 +15,7 @@ impl Modifiers {
         self.0
     }
 
-    fn has(self, other: Modifiers) -> bool {
+    pub fn has(self, other: Modifiers) -> bool {
         self.0 & other.0 == other.0
     }
 }
@@ -185,6 +185,56 @@ pub fn parse(text: &str) -> Result<Binding, KeyError> {
     })
 }
 
+impl Binding {
+    fn key_name(self) -> &'static str {
+        KEY_NAMES
+            .iter()
+            .find(|(_, code)| *code == self.key_code)
+            .map_or("?", |(name, _)| name)
+    }
+
+    /// The character AppKit's `NSMenuItem.keyEquivalent` takes for this key (function
+    /// keys use the `NS*FunctionKey` private-use code points), and whether the key is on
+    /// the numeric keypad.
+    pub fn key_equivalent(self) -> (char, bool) {
+        let name = self.key_name();
+        let (name, keypad) = match name.strip_prefix("keypad") {
+            Some(rest) => (rest, true),
+            None => (name, false),
+        };
+        let code = match name {
+            "up" => 0xF700,
+            "down" => 0xF701,
+            "left" => 0xF702,
+            "right" => 0xF703,
+            "forwarddelete" => 0xF728,
+            "home" => 0xF729,
+            "end" => 0xF72B,
+            "pageup" => 0xF72C,
+            "pagedown" => 0xF72D,
+            "clear" => 0xF739,
+            "help" => 0xF746,
+            "enter" => 0x03,
+            "delete" => 0x08,
+            "tab" => 0x09,
+            "return" => 0x0D,
+            "escape" => 0x1B,
+            "space" => 0x20,
+            "decimal" => 0x2E,
+            "multiply" => 0x2A,
+            "plus" => 0x2B,
+            "minus" => 0x2D,
+            "divide" => 0x2F,
+            "equals" => 0x3D,
+            _ => match name.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+                Some(n) => 0xF703 + n,
+                None => name.chars().next().map_or(0x3F, u32::from),
+            },
+        };
+        (char::from_u32(code).unwrap_or('?'), keypad)
+    }
+}
+
 impl fmt::Display for Binding {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         for (name, m) in MODIFIER_NAMES {
@@ -192,11 +242,7 @@ impl fmt::Display for Binding {
                 write!(f, "{name}+")?;
             }
         }
-        let key = KEY_NAMES
-            .iter()
-            .find(|(_, code)| *code == self.key_code)
-            .map_or("?", |(name, _)| name);
-        f.write_str(key)
+        f.write_str(self.key_name())
     }
 }
 
@@ -256,6 +302,34 @@ mod tests {
         for spec in &ACTIONS {
             let b = parse(spec.default_binding).unwrap();
             assert_eq!(b.to_string(), spec.default_binding);
+        }
+    }
+
+    #[test]
+    fn key_equivalents_use_appkit_characters() {
+        let key = |text| parse(text).unwrap().key_equivalent();
+        assert_eq!(key("alt+cmd+z"), ('z', false));
+        assert_eq!(key("alt+cmd+f"), ('f', false));
+        assert_eq!(key("alt+cmd+left"), ('\u{F702}', false));
+        assert_eq!(key("ctrl+alt+shift+cmd+f13"), ('\u{F710}', false));
+        assert_eq!(key("ctrl+alt+shift+cmd+f19"), ('\u{F716}', false));
+        assert_eq!(key("cmd+keypad7"), ('7', true));
+        assert_eq!(key("cmd+keypadplus"), ('+', true));
+        assert_eq!(key("cmd+return"), ('\r', false));
+    }
+
+    #[test]
+    fn every_key_has_its_own_key_equivalent() {
+        for (i, (name, code)) in KEY_NAMES.iter().enumerate() {
+            let at = |key_code| Binding {
+                key_code,
+                modifiers: Modifiers::CMD,
+            };
+            let mine = at(*code).key_equivalent();
+            assert_ne!(mine.0, '?', "{name}");
+            for (other, other_code) in &KEY_NAMES[i + 1..] {
+                assert_ne!(mine, at(*other_code).key_equivalent(), "{name} {other}");
+            }
         }
     }
 

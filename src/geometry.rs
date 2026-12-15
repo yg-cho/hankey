@@ -142,6 +142,25 @@ pub fn move_to_display(window: Rect, dest: Rect) -> Rect {
     }
 }
 
+/// `window` moved, not resized, so it lies inside `visible`. A window wider than `visible`
+/// keeps its left edge on screen and one taller keeps its top edge on screen.
+pub fn shift_inside(window: Rect, visible: Rect) -> Rect {
+    let mut r = window;
+    if r.max_x() > visible.max_x() {
+        r.x = visible.max_x() - r.w;
+    }
+    if r.x < visible.x {
+        r.x = visible.x;
+    }
+    if r.y < visible.y {
+        r.y = visible.y;
+    }
+    if r.max_y() > visible.max_y() {
+        r.y = visible.max_y() - r.h;
+    }
+    r
+}
+
 /// Index of the display whose frame overlaps `window` most, or the primary display
 /// (index 0) when it overlaps none.
 pub fn display_index(window: Rect, frames: &[Rect]) -> usize {
@@ -485,6 +504,25 @@ mod tests {
         assert_eq!(display_index(r(1400.0, 10.0, 100.0, 100.0), &frames), 1);
         assert_eq!(display_index(r(1300.0, 10.0, 200.0, 100.0), &frames), 0);
         assert_eq!(display_index(r(-900.0, -900.0, 10.0, 10.0), &frames), 0);
+    }
+
+    #[test]
+    fn shift_inside_pulls_an_overhanging_window_back_without_resizing() {
+        let right_third_too_wide = r(960.0, 0.0, 600.0, 875.0);
+        assert_eq!(
+            shift_inside(right_third_too_wide, V),
+            r(840.0, 0.0, 600.0, 875.0)
+        );
+        let below = r(10.0, -50.0, 400.0, 300.0);
+        assert_eq!(shift_inside(below, V), r(10.0, 0.0, 400.0, 300.0));
+        let inside = r(10.0, 10.0, 400.0, 300.0);
+        assert_eq!(shift_inside(inside, V), inside);
+    }
+
+    #[test]
+    fn shift_inside_keeps_the_left_and_top_edges_of_an_oversized_window() {
+        let huge = r(-100.0, -100.0, 2000.0, 1000.0);
+        assert_eq!(shift_inside(huge, V), r(0.0, -125.0, 2000.0, 1000.0));
     }
 
     #[test]

@@ -309,8 +309,24 @@ fn rect_at(n: &[f64], at: usize) -> Rect {
     }
 }
 
+/// The visible frames `jari screens` reports for the connected displays, then the fixed
+/// ones.
 fn visible_frames() -> Vec<Rect> {
-    FIXED_VISIBLE_FRAMES.to_vec()
+    let out = Command::new(env!("CARGO_BIN_EXE_jari"))
+        .arg("screens")
+        .output()
+        .expect("run jari screens");
+    let mut frames: Vec<Rect> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let at = fields.iter().position(|f| *f == "visible")? + 1;
+            Some(rect_at(&numbers(fields.get(at..at + 4)?), 0))
+        })
+        .collect();
+    eprintln!("connected displays: {}", frames.len());
+    frames.extend(FIXED_VISIBLE_FRAMES);
+    frames
 }
 
 #[test]

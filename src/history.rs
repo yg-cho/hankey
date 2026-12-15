@@ -1,5 +1,7 @@
 //! Last 60 samples of each summary value, for the trend graphs.
 
+use crate::collect::Snapshot;
+
 pub const LEN: usize = 60;
 
 /// Fixed-length ring buffer. Once full, each push drops the oldest sample.
@@ -40,5 +42,24 @@ impl Ring {
             (&self.buf[start..], &self.buf[..self.next])
         };
         head.iter().chain(tail).copied()
+    }
+}
+
+/// Trend graph data for the summary panels.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    /// Whole percent.
+    pub cpu: Ring,
+    /// Bytes in use.
+    pub mem: Ring,
+    /// Received plus sent, bytes per second.
+    pub net: Ring,
+}
+
+impl History {
+    pub fn record(&mut self, snap: &Snapshot) {
+        self.cpu.push(snap.cpu.total.round() as u64);
+        self.mem.push(snap.mem.used);
+        self.net.push(snap.net.rx + snap.net.tx);
     }
 }

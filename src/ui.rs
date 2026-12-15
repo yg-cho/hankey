@@ -152,17 +152,17 @@ fn cpu_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
 
 fn mem_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
     let m = &snap.mem;
-    let (label, color) = match m.pressure {
-        Pressure::Normal => ("정상", Color::Green),
-        Pressure::Warn => ("주의", Color::Yellow),
-        Pressure::Critical => ("위험", Color::Red),
-        Pressure::Unknown => ("알 수 없음", Color::DarkGray),
+    let color = match m.pressure {
+        Pressure::Normal => Color::Green,
+        Pressure::Warn => Color::Yellow,
+        Pressure::Critical => Color::Red,
+        Pressure::Unknown => Color::DarkGray,
     };
     let lines = vec![
         Line::from(format!("사용 {}", used_of(m.used, m.total))),
         Line::from(vec![
             Span::raw("압력 "),
-            Span::styled(label, Style::new().fg(color)),
+            Span::styled(m.pressure.label(), Style::new().fg(color)),
         ]),
         Line::from(format!("스왑 {}", used_of(m.swap_used, m.swap_total))),
     ];
@@ -177,9 +177,9 @@ fn mem_panel(frame: &mut Frame, area: Rect, snap: &Snapshot, hist: &History) {
 
 fn disk_line(d: &Disk) -> Line<'static> {
     let used = d.total.saturating_sub(d.available);
-    let name = d.mount.strip_prefix("/Volumes/").unwrap_or(&d.mount);
     Line::from(format!(
-        "{name} {}% {}",
+        "{} {}% {}",
+        d.name(),
         percent(used, d.total),
         used_of(used, d.total)
     ))

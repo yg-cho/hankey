@@ -1,4 +1,5 @@
 pub mod app;
+pub mod bar;
 pub mod collect;
 pub mod control;
 pub mod format;

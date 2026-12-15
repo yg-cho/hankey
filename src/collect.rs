@@ -50,6 +50,15 @@ impl Pressure {
             _ => Self::Unknown,
         }
     }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "정상",
+            Self::Warn => "주의",
+            Self::Critical => "위험",
+            Self::Unknown => "알 수 없음",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +66,12 @@ pub struct Disk {
     pub mount: String,
     pub total: u64,
     pub available: u64,
+}
+
+impl Disk {
+    pub fn name(&self) -> &str {
+        self.mount.strip_prefix("/Volumes/").unwrap_or(&self.mount)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

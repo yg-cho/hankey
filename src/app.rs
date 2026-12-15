@@ -220,15 +220,19 @@ impl App {
     }
 
     pub fn on_applied(&mut self, req: &Request, result: Result<(), ControlError>) {
-        self.status = Some(match result {
-            Ok(()) => format!(
-                "{}({}) {} 완료",
-                req.target.name,
-                req.target.pid,
-                req.action.spec().label
-            ),
-            Err(e) => e.to_string(),
-        });
+        self.status = Some(result_text(req, result));
+    }
+}
+
+pub fn result_text(req: &Request, result: Result<(), ControlError>) -> String {
+    match result {
+        Ok(()) => format!(
+            "{}({}) {} 완료",
+            req.target.name,
+            req.target.pid,
+            req.action.spec().label
+        ),
+        Err(e) => e.to_string(),
     }
 }
 

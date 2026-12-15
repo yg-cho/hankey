@@ -121,9 +121,6 @@ define_class!(
                     st.items = self.rebuild_menu(st, &rows);
                 }
                 st.rows = rows;
-                if let Some((_, view)) = &st.panel {
-                    view.set_panel(bar::panel(&st.snap, &st.cpu_history));
-                }
             }
             self.show_title(st);
         }
@@ -186,6 +183,9 @@ define_class!(
                     st.last_result.as_deref(),
                     self.detail_available(),
                 );
+                // Every open gets a new panel view, drawn once. On macOS 27.0, drawing a menu
+                // item's view a second time takes about 60 MB of graphics memory.
+                st.panel = None;
                 st.items = self.rebuild_menu(st, &rows);
                 st.rows = rows;
                 st.menu = MenuState::Open(frozen);
@@ -276,14 +276,13 @@ impl Controller {
             .map(|row| {
                 let item = match row {
                     Row::Panel => {
-                        let panel = bar::panel(&st.snap, &st.cpu_history);
-                        let (item, view) = st.panel.get_or_insert_with(|| {
-                            let view = PanelView::new(mtm, panel.clone(), false);
+                        let (item, _) = st.panel.get_or_insert_with(|| {
+                            let panel = bar::panel(&st.snap, &st.cpu_history);
+                            let view = PanelView::new(mtm, panel, false);
                             let item = self.item("", None);
                             item.setView(Some(&view));
                             (item, view)
                         });
-                        view.set_panel(panel);
                         item.clone()
                     }
                     Row::LastResult(text) => {

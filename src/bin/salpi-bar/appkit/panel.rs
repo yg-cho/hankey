@@ -84,15 +84,7 @@ impl PanelView {
         view
     }
 
-    /// Redraws only when a shown value changed.
-    pub fn set_panel(&self, panel: Panel) {
-        if *self.ivars().panel.borrow() == panel {
-            return;
-        }
-        let h = height(&panel);
-        if (self.frame().size.height - h).abs() > 0.5 {
-            self.setFrameSize(NSSize::new(WIDTH, h));
-        }
+    fn set_panel(&self, panel: Panel) {
         let children: Vec<Retained<AnyObject>> = panel
             .sections
             .iter()
@@ -107,7 +99,6 @@ impl PanelView {
             .collect();
         unsafe { self.setAccessibilityChildren(Some(&NSArray::from_retained_slice(&children))) };
         *self.ivars().panel.borrow_mut() = panel;
-        self.setNeedsDisplay(true);
     }
 }
 

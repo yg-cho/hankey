@@ -63,7 +63,7 @@ measure() { # <label> <run> <pid>
 echo "cores: $(sysctl -n hw.ncpu)"
 echo "load before: $(uptime)"
 for run in $(seq "$RUNS"); do
-  "$BAR_BIN" 2>/dev/null &
+  "$BAR_BIN" --style bars 2>/dev/null &
   BAR=$!
   sleep $SETTLE
   measure bar-never-opened "$run" "$BAR"

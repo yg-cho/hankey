@@ -13,6 +13,8 @@
 //                                  press the item <title> under a process row of
 //                                  <section>, or its <confirm-title> child; refuses
 //                                  unless the pressed title names (<owned-pid>)
+//   bar-ax styles <bar-pid>        items of the open menu's 메뉴바 표시 submenu: <mark> <title>
+//   bar-ax style <bar-pid> <title> press <title> in the open menu's 메뉴바 표시 submenu
 //   bar-ax quit <bar-pid>          press the top-level 종료 item of the open menu
 //   bar-ax windows <bar-pid>       number of windows salpi-bar has
 //   bar-ax cpu <pid>               CPU time (user + system) of <pid>, µs
@@ -66,6 +68,14 @@ func barItem(_ pidText: String) -> AXUIElement {
         let item = kids(bar as! AXUIElement).first
     else { fail("salpi-bar \(pidText) has no status item") }
     return item
+}
+
+func styleItems(_ item: AXUIElement) -> [AXUIElement] {
+    guard isOpen(item) else { fail("menu is not open", 1) }
+    guard let row = submenuItems(item).first(where: { title($0) == "메뉴바 표시" }) else {
+        fail("no 메뉴바 표시 item", 1)
+    }
+    return submenuItems(row)
 }
 
 func isOpen(_ item: AXUIElement) -> Bool { (attr(item, kAXSelectedAttribute) as? Bool) ?? false }
@@ -157,6 +167,19 @@ case "press":
     guard ownedPid(in: pressed) == owned else { fail("refusing to press '\(pressed)'", 3) }
     print(pressed)
     pressDetached(target)
+    usleep(300_000)
+
+case "styles":
+    for style in styleItems(barItem(args[2])) {
+        print("\(attr(style, kAXMenuItemMarkCharAttribute) as? String ?? "")\t\(title(style))")
+    }
+
+case "style":
+    guard args.count == 4 else { fail("usage: bar-ax style <bar-pid> <title>") }
+    guard let style = styleItems(barItem(args[2])).first(where: { title($0) == args[3] }) else {
+        fail("no style '\(args[3])'", 1)
+    }
+    pressDetached(style)
     usleep(300_000)
 
 case "quit":

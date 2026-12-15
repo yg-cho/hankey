@@ -1,8 +1,8 @@
 #!/bin/bash
 # Drives the real salpi-bar binary through the Accessibility API. It reads and presses
-# only the status item and menu of the salpi-bar process it starts, and signals only the
+# only the status item and menu of the salpi-bar processes it starts, and signals only the
 # `yes` processes it starts: every press first checks that the item's own title names
-# one of their pids.
+# one of their pids. Every run passes --style, so the saved style is never read or written.
 #
 # usage: verify-bar.sh <path-to-salpi-bar>
 # needs: swiftc (Xcode or Command Line Tools), Accessibility permission for this shell
@@ -19,7 +19,12 @@ pass() { echo "PASS  $1"; checks=$((checks + 1)); }
 bad() { echo "FAIL  $1"; failed=$((failed + 1)); checks=$((checks + 1)); }
 check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else bad "$name"; fi; }
 
+BARS_RE='^(▁|▂|▃|▄|▅|▆|▇|█) (▁|▂|▃|▄|▅|▆|▇|█)$'
+NUMBERS_RE='^( [0-9]|[1-9][0-9]|100) ( [0-9]|[1-9][0-9]|100)$'
+TEXT_RE='^!?CPU ( [0-9]|[1-9][0-9]|100)%  MEM ( [0-9]|[1-9][0-9]|100)%$'
+
 BAR=""
+ONCE=""
 Y1=""
 Y2=""
 cleanup() {
@@ -28,7 +33,7 @@ cleanup() {
     kill -CONT "$p" 2>/dev/null
     kill "$p" 2>/dev/null
   done
-  if [ -n "$BAR" ]; then kill "$BAR" 2>/dev/null; fi
+  for p in $BAR $ONCE; do kill "$p" 2>/dev/null; done
   wait 2>/dev/null
   rm -rf "$TMP"
 }
@@ -51,6 +56,29 @@ menu_closed() { # up to 2 s
   return 1
 }
 read_rows() { "$AX" rows "$BAR" >"$TMP/$1"; }
+plain() { printf '%s' "$1" | LC_ALL=C sed $'s/\xe2\x80\x87/ /g; s/\xe2\x80\x89/ /g'; } # figure, thin space
+title=""
+title_matches() { # <pid> <regex>: up to 5 s for the status item title to match
+  for _ in $(seq 50); do
+    title=$("$AX" title "$1" 2>/dev/null)
+    plain "$title" | grep -Eq "$2" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+choose_style() { # <label>: presses <label> in the 메뉴바 표시 submenu
+  for _ in 1 2 3; do
+    if open_menu && "$AX" style "$BAR" "$1" >/dev/null; then menu_closed; return 0; fi
+    close_menu
+    sleep 1
+  done
+  return 1
+}
+marked() { # <label>: the 메뉴바 표시 submenu checks <label> and nothing else
+  open_menu && "$AX" styles "$BAR" >"$TMP/styles.txt"
+  close_menu
+  [ "$(grep -c '^✓' "$TMP/styles.txt")" = 1 ] && grep -q "^✓	$1\$" "$TMP/styles.txt"
+}
 in_section() { grep -q "^proc	$2	$3	" "$TMP/$1"; } # <rows-file> <section> <pid>
 procs_of() { grep '^proc' "$TMP/$1" | cut -f2,3,5; }
 titles_match_targets() { # every process row title starts with the name its submenu acts on
@@ -102,20 +130,25 @@ press_in() {
   return 1
 }
 
-"$BIN" 2>"$TMP/bar.log" &
+echo "== --style starts each style"
+for run in "bars|$BARS_RE" "numbers|$NUMBERS_RE"; do
+  style=${run%%|*}
+  "$BIN" --style "$style" 2>/dev/null &
+  ONCE=$!
+  check "--style $style: status item of pid $ONCE shows its title" title_matches "$ONCE" "${run#*|}"
+  echo "      title: '$title'"
+  kill "$ONCE" 2>/dev/null
+  wait "$ONCE" 2>/dev/null
+  ONCE=""
+done
+
+"$BIN" --style text 2>"$TMP/bar.log" &
 BAR=$!
 echo "salpi-bar pid $BAR"
 
 echo "== status item title"
-title=""
-for _ in $(seq 50); do
-  title=$("$AX" title "$BAR" 2>/dev/null) && [ -n "$title" ] && break
-  sleep 0.1
-done
-plain=$(printf '%s' "$title" | LC_ALL=C sed $'s/\xe2\x80\x87/ /g')
+check "--style text: status item of pid $BAR shows 'CPU n%  MEM n%'" title_matches "$BAR" "$TEXT_RE"
 echo "      title: '$title'"
-check "status item of pid $BAR shows 'CPU n%  MEM n%'" \
-  grep -Eq '^!?CPU ( [0-9]|[1-9][0-9]|100)%  MEM ( [0-9]|[1-9][0-9]|100)%$' <<<"$plain"
 for _ in 1 2 3; do
   before=$(sysctl -n kern.memorystatus_vm_pressure_level)
   title=$("$AX" title "$BAR")
@@ -221,6 +254,16 @@ check "reopened menu listed burner 2, confirming 강제 종료 ends it with stat
   test "$status" = 137
 Y2=""
 close_menu
+
+echo "== title styles from the 메뉴바 표시 submenu"
+check "submenu checks 글자, the --style of this run" marked 글자
+for run in "막대|$BARS_RE" "숫자|$NUMBERS_RE" "글자|$TEXT_RE"; do
+  label=${run%%|*}
+  choose_style "$label"
+  check "pressing $label changes the status item title to its style" title_matches "$BAR" "${run#*|}"
+  echo "      title: '$title'"
+  check "submenu checks $label after the press" marked "$label"
+done
 
 echo "== quit"
 check "menu is closed" menu_closed

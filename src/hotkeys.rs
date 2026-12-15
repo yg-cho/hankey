@@ -3,6 +3,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use std::ffi::c_void;
 use std::fmt;
+use std::marker::PhantomData;
 
 type OSStatus = i32;
 type EventTargetRef = *mut c_void;
@@ -44,6 +45,8 @@ unsafe extern "C" {
         options: u32,
         out_ref: *mut EventHotKeyRef,
     ) -> OSStatus;
+    fn RemoveEventHandler(handler: EventHandlerRef) -> OSStatus;
+    fn UnregisterEventHotKey(hot_key: EventHotKeyRef) -> OSStatus;
     fn GetEventParameter(
         event: EventRef,
         name: u32,
@@ -121,17 +124,13 @@ extern "C" fn on_hot_key(
     NO_ERR
 }
 
-pub fn listen<'a>(
-    mtm: MainThreadMarker,
-    shortcuts: &'a [Shortcut],
-    on_event: &'a mut dyn FnMut(Event<'a>),
-) -> Result<(), HotkeyError> {
-    let target = unsafe { GetApplicationEventTarget() };
-    let mut active = 0;
-    for (index, shortcut) in shortcuts.iter().enumerate() {
+struct HotKey(EventHotKeyRef);
+
+impl HotKey {
+    fn register(target: EventTargetRef, shortcut: &Shortcut, id: u32) -> Result<HotKey, OSStatus> {
         let id = EventHotKeyID {
             signature: SIGNATURE,
-            id: index as u32,
+            id,
         };
         let mut hot_key: EventHotKeyRef = std::ptr::null_mut();
         let status = unsafe {
@@ -145,37 +144,85 @@ pub fn listen<'a>(
             )
         };
         if status == NO_ERR {
-            active += 1;
+            Ok(HotKey(hot_key))
         } else {
-            on_event(Event::Refused(shortcut, status));
+            Err(status)
         }
     }
-    if active == 0 {
+}
+
+impl Drop for HotKey {
+    fn drop(&mut self) {
+        unsafe { UnregisterEventHotKey(self.0) };
+    }
+}
+
+struct Handler<'l> {
+    handler: EventHandlerRef,
+    listener: PhantomData<&'l mut ()>,
+}
+
+impl<'l> Handler<'l> {
+    fn install(
+        target: EventTargetRef,
+        listener: &'l mut Listener,
+    ) -> Result<Handler<'l>, OSStatus> {
+        let pressed = EventTypeSpec {
+            event_class: EVENT_CLASS_KEYBOARD,
+            event_kind: EVENT_HOT_KEY_PRESSED,
+        };
+        let listener: *mut Listener = listener;
+        let mut handler: EventHandlerRef = std::ptr::null_mut();
+        let status = unsafe {
+            InstallEventHandler(
+                target,
+                on_hot_key,
+                1,
+                &pressed,
+                listener.cast(),
+                &mut handler,
+            )
+        };
+        if status == NO_ERR {
+            Ok(Handler {
+                handler,
+                listener: PhantomData,
+            })
+        } else {
+            Err(status)
+        }
+    }
+}
+
+impl Drop for Handler<'_> {
+    fn drop(&mut self) {
+        unsafe { RemoveEventHandler(self.handler) };
+    }
+}
+
+pub fn listen<'a>(
+    mtm: MainThreadMarker,
+    shortcuts: &'a [Shortcut],
+    on_event: &'a mut dyn FnMut(Event<'a>),
+) -> Result<(), HotkeyError> {
+    let target = unsafe { GetApplicationEventTarget() };
+    let mut hot_keys = Vec::new();
+    for (index, shortcut) in shortcuts.iter().enumerate() {
+        match HotKey::register(target, shortcut, index as u32) {
+            Ok(hot_key) => hot_keys.push(hot_key),
+            Err(status) => on_event(Event::Refused(shortcut, status)),
+        }
+    }
+    if hot_keys.is_empty() {
         return Err(HotkeyError::NoneRegistered);
     }
-    on_event(Event::Registered(active));
+    on_event(Event::Registered(hot_keys.len()));
 
     let mut listener = Listener {
         shortcuts,
         on_event,
     };
-    let pressed = EventTypeSpec {
-        event_class: EVENT_CLASS_KEYBOARD,
-        event_kind: EVENT_HOT_KEY_PRESSED,
-    };
-    let status = unsafe {
-        InstallEventHandler(
-            target,
-            on_hot_key,
-            1,
-            &pressed,
-            (&raw mut listener).cast(),
-            std::ptr::null_mut(),
-        )
-    };
-    if status != NO_ERR {
-        return Err(HotkeyError::Handler(status));
-    }
+    let _handler = Handler::install(target, &mut listener).map_err(HotkeyError::Handler)?;
 
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);

@@ -82,6 +82,31 @@ fn default_order_is_cpu_descending_with_unreadable_hidden() {
     let snap = snapshot();
     let app = app_on(&snap);
     assert_eq!(pids(&app, &snap), vec![42, 77, TERMINAL, SELF, 1, SHELL, 420]);
+    assert_eq!(app.selected, None);
+    assert_eq!(app.current(&rows(&app, &snap)), Some(42));
+}
+
+#[test]
+fn top_row_stays_current_until_the_user_moves() {
+    let snap = snapshot();
+    let mut app = app_on(&snap);
+    let mut next = snapshot();
+    for p in &mut next.procs {
+        if p.pid == 420 {
+            p.detail.as_mut().unwrap().cpu = 99.0;
+        }
+    }
+    app.sync(&next);
+    assert_eq!(app.current(&rows(&app, &next)), Some(420));
+    assert_eq!(app.scroll, 0);
+    assert_eq!(
+        update(&mut app, Key::Char('z'), &next),
+        Some(Effect::Apply(Request { target: target(420, "sleep"), action: Action::Suspend }))
+    );
+
+    update(&mut app, Key::Down, &next);
+    assert_eq!(app.selected, Some(42));
+    app.sync(&snap);
     assert_eq!(app.selected, Some(42));
 }
 

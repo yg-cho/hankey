@@ -155,7 +155,8 @@ pub struct App {
     /// Flips the sort key's natural direction (usage biggest first, ids smallest first).
     pub reverse: bool,
     pub show_unreadable: bool,
-    /// Followed across refreshes and re-sorts.
+    /// The pid the user moved to, followed across refreshes and re-sorts.
+    /// `None` until the first move: the top row is current.
     pub selected: Option<u32>,
     /// First visible table row.
     pub scroll: usize,
@@ -189,6 +190,11 @@ impl App {
         matches!(self.sort, SortKey::Cpu | SortKey::Mem) != self.reverse
     }
 
+    /// The selected pid, or the top row's while nothing is selected.
+    pub fn current(&self, rows: &[&Proc]) -> Option<u32> {
+        self.selected.or_else(|| rows.first().map(|p| p.pid))
+    }
+
     /// Re-points the selection after the rows changed: same pid if still listed,
     /// otherwise the process now at the same row. Keeps the selection on screen.
     pub fn sync(&mut self, snap: &Snapshot) {
@@ -199,12 +205,14 @@ impl App {
             self.scroll = 0;
             return;
         };
-        let row = self
-            .selected
-            .and_then(|pid| rows.iter().position(|p| p.pid == pid))
-            .unwrap_or(self.row.min(last));
+        let row = match self.selected {
+            None => 0,
+            Some(pid) => rows.iter().position(|p| p.pid == pid).unwrap_or(self.row.min(last)),
+        };
         self.row = row;
-        self.selected = Some(rows[row].pid);
+        if self.selected.is_some() {
+            self.selected = Some(rows[row].pid);
+        }
         let page = self.page.max(1);
         self.scroll = self.scroll.clamp(row.saturating_sub(page - 1), row).min(rows.len().saturating_sub(page));
     }
@@ -330,7 +338,8 @@ fn move_selection(app: &mut App, key: Key, snap: &Snapshot) {
 }
 
 fn request(app: &mut App, spec: &ActionSpec, snap: &Snapshot) -> Option<Effect> {
-    let proc = app.selected.and_then(|pid| snap.procs.iter().find(|p| p.pid == pid))?;
+    let pid = app.current(&rows(app, snap))?;
+    let proc = snap.procs.iter().find(|p| p.pid == pid)?;
     match target_for(app.self_pid, proc, spec.action, snap) {
         Err(e) => {
             app.status = Some(e.to_string());

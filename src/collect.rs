@@ -213,7 +213,7 @@ impl Sampler {
         }
         snap.net = NetRate { rx: per_second(rx, elapsed), tx: per_second(tx, elapsed) };
 
-        if self.tick % 2 == 0 {
+        if self.tick.is_multiple_of(2) {
             self.refresh_processes(snap);
         }
         self.tick += 1;

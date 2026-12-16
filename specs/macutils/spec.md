@@ -16,7 +16,7 @@
 | wheelflip | 마우스 스크롤 방향 전환 | Swift | `WheelFlip.app` | 앱이 직접 등록(SMAppService) | 손쉬운 사용 |
 | hankey | 한영 전환 키 | Swift | `HanKey.app` | 앱이 직접 등록(SMAppService) | 손쉬운 사용 |
 
-- 현재 위치: `~/Desktop/source/{jari,salpi,wheelflip,hankey}`
+- 현재 위치: `/Users/ygcho/Desktop/source/{jari,salpi,wheelflip,hankey}`
 - 이력: jari 커밋 22개, salpi 34개, hankey 1개(GitHub 원격 있음), wheelflip 은 git 없음
 
 ## 3. 저장소 구성
@@ -90,3 +90,32 @@
 - Homebrew 배포, 배포용 인증서(Developer ID) · 공증
 - 라이선스 통일(현재 hankey 만 MIT)
 - 그래픽 설치 화면, 상주하는 관리 앱
+
+## 10. 1단계 결과 (2026-12-16, 저장소 구성과 설치 도구)
+
+- 저장소: `~/Desktop/source/MacUtils`, 커밋 67개(가져온 이력 57개, 병합 3개, 신규 7개), 원격 없음
+  * 이력 가져오기: `git subtree add`(압축 없음), 기존 커밋 해시 유지
+  * 기존 폴더 4개 변경 없음 확인(HEAD · 작업 트리 동일)
+- 구성: `apps/` 4종, `specs/` 6개, 설치 도구 `macutils`, 도구 목록 표 `tools.conf`, 자동 검사 `check.sh`
+  * 3장 목록에 없던 파일 2개 추가: `tools.conf`, `check.sh`
+- 도구 목록 표: 도구마다 `[이름]` 묶음 1개, `키 = 값` 줄
+  * 키: `desc`, `kind`, `build`, `file`(경로 + 서명 식별자), `autostart`, `run`, `log`, `access`, `data`
+  * 설치 위치는 별도 항목 없이 `kind` 에서 결정(실행 파일 `~/.local/bin`, 앱 `/Applications`)
+  * 실행마다 표 검증: 모르는 키, 잘못된 값, 절대 경로 · `..` 거부
+- 시험 모드: 첫 인자 `--test-root <폴더>`. 환경 변수가 아닌 인자라 실수로 켜지거나 꺼지지 않음
+  * 시스템 명령은 `act`(기록만 함) · `probe`(아무것도 보지 않음) 두 함수로만 호출
+  * 5장의 3곳에 더해 홈 기준 경로(설정 · 로그)도 임시 폴더로 이동
+- 검증(재실행 확인)
+  * `check.sh`: 74건 통과. 실행 전후 실제 설치 위치와 실행 중인 4종 pid 동일
+  * 도구별 테스트: jari 58건, salpi 111건, wheelflip 7건, hankey 17건 통과
+  * 실제 `status`(읽기 전용): jari 인증서 서명, salpi · wheelflip 임시 서명, hankey 는 설치 위치 밖(`hankey/dist`)에서 실행 중으로 표시
+- 5장과 다른 점
+  * `status` 는 `launchctl` 을 부르지 않음. LaunchAgent 등록 여부는 plist 존재와 경로 일치로 판단
+  * 앱이 직접 등록한 로그인 항목은 밖에서 확인 · 해제 불가, 안내만 출력
+  * 앱 종료는 종료 요청을 먼저 보내고 5초 뒤에만 강제 종료(HanKey 가 종료 시 키 매핑을 되돌리기 때문)
+  * salpi 서명 식별자를 `local.salpi`, `local.salpi-bar` 로 지정(현재는 링커 기본값)
+- 미확인: 실제 모드의 설치 · 제거 전체(8장 전환에서 처음 실행)
+- 공개 전 처리할 것
+  * 커밋 67개 중 66개에 실명과 회사 이메일(전역 git 설정)
+  * salpi 테스트의 예시 IP 1곳, 예시 사용자 이름 2곳
+  * 라이선스: hankey 만 MIT

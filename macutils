@@ -1,0 +1,491 @@
+#!/bin/bash
+set -euo pipefail
+
+NAME=macutils
+REPO=$(cd "$(dirname "$0")" && pwd -P)
+TABLE=$REPO/tools.conf
+SIGN_VAR=$(printf %s "$NAME" | tr '[:lower:]' '[:upper:]')_SIGN_IDENTITY
+
+usage() {
+  cat <<EOF
+사용: $NAME [--test-root <폴더>] <명령>
+
+  status                       도구별 설치 · 버전 · 실행 · 자동 실행 · 서명 상태
+  install [도구…]              빌드 → 서명 → 설치 → 자동 실행 등록 → 시작 (도구 생략 시 목록에서 선택)
+  remove <도구…> [--purge]     종료 → 자동 실행 해제 → 설치 파일 삭제 (--purge: 설정 · 로그도 삭제)
+
+  --test-root <폴더>           시험 모드: 설치 위치를 <폴더> 아래로 바꾸고 launchd · 앱 실행은 기록만 함
+  서명 인증서: $SIGN_VAR=<인증서 해시 또는 이름>, 없으면 키체인의 첫 코드 서명 인증서, 그것도 없으면 임시 서명
+EOF
+}
+
+die() { echo "$NAME: $*" >&2; exit 1; }
+say() { echo "$*" >&2; }
+
+TEST_ROOT=
+if [ "${1:-}" = --test-root ]; then
+  [ $# -ge 2 ] || die "--test-root 에 폴더가 없음"
+  case $2 in /*) ;; *) die "--test-root 는 절대 경로여야 함: $2" ;; esac
+  [ -d "$2" ] || die "--test-root 폴더가 없음: $2"
+  TEST_ROOT=$(cd "$2" && pwd -P)
+  case $TEST_ROOT in / | "$(cd ~ && pwd -P)") die "--test-root 로 쓸 수 없는 폴더: $TEST_ROOT" ;; esac
+  shift 2
+fi
+for arg in "$@"; do
+  case $arg in --test-root*) die "--test-root 는 명령보다 앞에 한 번만" ;; esac
+done
+
+if [ -n "$TEST_ROOT" ]; then
+  BIN=$TEST_ROOT/bin
+  APPS=$TEST_ROOT/Applications
+  AGENTS=$TEST_ROOT/LaunchAgents
+  HOME_DIR=$TEST_ROOT/home
+else
+  BIN=$HOME/.local/bin
+  APPS=/Applications
+  AGENTS=$HOME/Library/LaunchAgents
+  HOME_DIR=$HOME
+fi
+RECEIPTS="$HOME_DIR/Library/Application Support/$NAME"
+DOMAIN=gui/$(id -u)
+
+# Changes the running system (launchd, processes). Test mode records the call instead.
+act() {
+  if [ -n "$TEST_ROOT" ]; then
+    echo "$*" >>"$TEST_ROOT/calls.log"
+    return 0
+  fi
+  "$@"
+}
+
+# Reads the running system (launchd, processes, keychain). Test mode sees nothing.
+probe() {
+  [ -z "$TEST_ROOT" ] || return 1
+  "$@"
+}
+
+tools() { awk '/^\[.+\]$/ { print substr($0, 2, length($0) - 2) }' "$TABLE"; }
+
+fields() {
+  awk -v tool="$1" -v key="$2" '
+    /^[[:space:]]*(#|$)/ { next }
+    /^\[.+\]$/ { cur = substr($0, 2, length($0) - 2); next }
+    cur == tool {
+      k = $0; sub(/^[[:space:]]+/, "", k); sub(/[[:space:]]*=.*$/, "", k)
+      if (k != key) next
+      v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+      print v
+    }' "$TABLE"
+}
+
+field() {
+  local v
+  v=$(fields "$1" "$2")
+  printf '%s' "${v%%$'\n'*}"
+}
+
+count() { fields "$1" "$2" | grep -c . || true; }
+
+check_table() {
+  local names tool kind auto file path ident extra v n
+  names=$(tools)
+  [ -n "$names" ] || die "표에 도구가 없음: $TABLE"
+  [ -z "$(echo "$names" | sort | uniq -d)" ] || die "표에 같은 이름이 두 번 있음"
+  for tool in $names; do
+    [ -d "$REPO/apps/$tool" ] || die "$tool: apps/$tool 폴더 없음"
+    v=$(awk -v tool="$tool" '
+      /^[[:space:]]*(#|$)/ { next }
+      /^\[.+\]$/ { cur = substr($0, 2, length($0) - 2); next }
+      cur == tool {
+        k = $0; sub(/^[[:space:]]+/, "", k); sub(/[[:space:]]*=.*$/, "", k)
+        if (k !~ /^(desc|kind|build|file|autostart|run|log|access|data)$/) print k
+      }' "$TABLE")
+    [ -z "$v" ] || die "$tool: 모르는 항목 $(echo $v)"
+    for v in desc kind build autostart access; do
+      [ "$(count "$tool" $v)" = 1 ] || die "$tool: $v 항목은 정확히 1개"
+    done
+    kind=$(field "$tool" kind)
+    case $kind in bin | app) ;; *) die "$tool: kind 는 bin 또는 app: $kind" ;; esac
+    n=$(count "$tool" file)
+    [ "$n" -ge 1 ] || die "$tool: file 항목 없음"
+    [ "$kind" = bin ] || [ "$n" = 1 ] || die "$tool: 앱 묶음은 file 1개"
+    while read -r path ident extra; do
+      [ -n "$ident" ] && [ -z "$extra" ] || die "$tool: file 은 '경로 서명식별자': $path $ident $extra"
+      [ "$kind" = bin ] || [ "${path%.app}" != "$path" ] || die "$tool: 앱 묶음 경로는 .app 으로 끝나야 함: $path"
+    done < <(fields "$tool" file)
+    auto=$(field "$tool" autostart)
+    case $auto in
+      agent\ ?*)
+        [ "$(count "$tool" run)" = 1 ] && [ "$(count "$tool" log)" = 1 ] || die "$tool: agent 는 run · log 각 1개 필요"
+        file=$(field "$tool" run)
+        file=${file%% *}
+        fields "$tool" file | awk '{ n = split($1, p, "/"); print p[n] }' | grep -x -- "$file" >/dev/null ||
+          die "$tool: run 의 실행 파일이 file 에 없음: $file"
+        ;;
+      self | none)
+        [ "$(count "$tool" run)$(count "$tool" log)" = 00 ] || die "$tool: run · log 는 agent 에만"
+        [ "$auto" = none ] || [ "$kind" = app ] || die "$tool: self 는 앱 묶음에만"
+        ;;
+      *) die "$tool: autostart 는 'agent <라벨>', self, none 중 하나: $auto" ;;
+    esac
+    case $(field "$tool" access) in accessibility | none) ;; *) die "$tool: access 는 accessibility 또는 none" ;; esac
+    while IFS= read -r v; do
+      case /$v/ in //* | */../* | */./*) die "$tool: 홈 기준 상대 경로만 가능: $v" ;; esac
+    done < <(fields "$tool" data; fields "$tool" log)
+  done
+}
+
+dest_dir() {
+  case $(field "$1" kind) in
+    bin) echo "$BIN" ;;
+    app) echo "$APPS" ;;
+  esac
+}
+
+# Installed paths, one per line.
+installed_paths() {
+  local dest
+  dest=$(dest_dir "$1")
+  fields "$1" file | awk -v d="$dest" '{ n = split($1, p, "/"); print d "/" p[n] }'
+}
+
+agent_label() {
+  local auto
+  auto=$(field "$1" autostart)
+  case $auto in agent\ *) echo "${auto#agent }" ;; esac
+}
+
+# Name and installed path of the process that autostart keeps running, if any.
+main_process() {
+  local tool=$1 auto app name
+  auto=$(field "$tool" autostart)
+  case $auto in
+    agent\ *)
+      name=$(field "$tool" run)
+      name=${name%% *}
+      echo "$name $BIN/$name"
+      ;;
+    self)
+      app=$(installed_paths "$tool")
+      name=${app##*/}
+      name=${name%.app}
+      echo "$name $app/Contents/MacOS/$name"
+      ;;
+  esac
+}
+
+tool_commit() {
+  local c
+  c=$(git -C "$REPO" log -1 --format=%h -- "apps/$1" 2>/dev/null) || true
+  [ -n "$c" ] || { echo "-"; return; }
+  [ -z "$(git -C "$REPO" status --porcelain -- "apps/$1" 2>/dev/null)" ] || c="$c+수정"
+  echo "$c"
+}
+
+short() {
+  local p=$1
+  local home="~"
+  [ -z "$TEST_ROOT" ] || p=${p/#"$TEST_ROOT"/<시험>}
+  echo "${p/#"$HOME"/$home}"
+}
+
+wait_until_gone() {
+  local i
+  for i in $(seq 1 50); do
+    "$@" >/dev/null 2>&1 || return 0
+    sleep 0.1
+  done
+}
+
+stop_tool() {
+  local tool=$1 label proc id
+  label=$(agent_label "$tool")
+  if [ -n "$label" ]; then
+    act launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
+    wait_until_gone probe launchctl print "$DOMAIN/$label"
+  elif [ "$(field "$tool" autostart)" = self ]; then
+    read -r proc _ < <(main_process "$tool")
+    read -r _ id < <(fields "$tool" file)
+    probe pgrep -x "$proc" >/dev/null || return 0
+    # A signal skips applicationWillTerminate, where an app undoes system settings it changed; the quit Apple Event runs it.
+    act osascript -e "tell application id \"$id\" to quit" >/dev/null 2>&1 || true
+    wait_until_gone probe pgrep -x "$proc"
+    probe pgrep -x "$proc" >/dev/null || return 0
+    say "$tool: 정상 종료 안 됨, 강제 종료 (앱이 바꾼 시스템 설정이 남을 수 있음)"
+    act pkill -x "$proc" || true
+    wait_until_gone probe pgrep -x "$proc"
+  fi
+}
+
+write_agent() {
+  local tool=$1 label=$2 plist=$3 log run word args=
+  log=$HOME_DIR/$(field "$tool" log)
+  run=$(field "$tool" run)
+  for word in $run; do
+    if [ -z "$args" ]; then word=$BIN/$word; fi
+    args="$args<string>$word</string>"
+  done
+  mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
+  cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>$args</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>$log</string>
+  <key>StandardErrorPath</key><string>$log</string>
+</dict>
+</plist>
+EOF
+  plutil -lint "$plist" >/dev/null
+}
+
+resolve_identity() {
+  SIGN=${!SIGN_VAR:-}
+  [ -n "$SIGN" ] || SIGN=$(probe security find-identity -v -p codesigning 2>/dev/null | awk '/^ *1\)/ { print $2 }') || true
+  [ -n "$SIGN" ] || SIGN=-
+}
+
+install_tool() {
+  local tool=$1 dir=$REPO/apps/$1 dest label log path ident name
+  dest=$(dest_dir "$tool")
+  log=$STAGE/$tool.log
+  say "$tool: 빌드"
+  (cd "$dir" && /bin/bash -c "$(field "$tool" build)") >"$log" 2>&1 || {
+    tail -n 30 "$log" >&2
+    die "$tool: 빌드 실패"
+  }
+  say "$tool: 서명 ($([ "$SIGN" = - ] && echo 임시 서명 || echo 인증서))"
+  while read -r path ident; do
+    name=${path##*/}
+    [ -e "$dir/$path" ] || die "$tool: 산출물 없음: apps/$tool/$path"
+    ditto "$dir/$path" "$STAGE/$tool/$name"
+    [ "${name%.app}" = "$name" ] ||
+      [ "$(plutil -extract CFBundleIdentifier raw -o - "$STAGE/$tool/$name/Contents/Info.plist")" = "$ident" ] ||
+      die "$tool: 앱의 CFBundleIdentifier 가 표의 서명 식별자와 다름: $ident"
+    codesign --force --sign "$SIGN" --identifier "$ident" "$STAGE/$tool/$name" >>"$log" 2>&1 || {
+      tail -n 5 "$log" >&2
+      die "$tool: 서명 실패"
+    }
+  done < <(fields "$tool" file)
+  if [ "$SIGN" = - ] && [ "$(field "$tool" access)" = accessibility ]; then
+    say "$tool: 경고 - 임시 서명이라 설치(업데이트)할 때마다 손쉬운 사용 권한을 다시 켜야 함. $SIGN_VAR 로 인증서 지정 가능"
+  fi
+
+  say "$tool: 설치 → $(short "$dest")"
+  stop_tool "$tool"
+  mkdir -p "$dest"
+  while read -r path _; do
+    name=${path##*/}
+    # macOS caches a signature per file; replacing an executable in place gets its next launch killed, so swap in a new file.
+    rm -rf "${dest:?}/$name"
+    mv "$STAGE/$tool/$name" "$dest/$name"
+  done < <(fields "$tool" file)
+  mkdir -p "$RECEIPTS"
+  tool_commit "$tool" >"$RECEIPTS/$tool"
+
+  label=$(agent_label "$tool")
+  if [ -n "$label" ]; then
+    write_agent "$tool" "$label" "$AGENTS/$label.plist"
+    act launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
+  elif [ "$(field "$tool" autostart)" = self ]; then
+    act open "$(installed_paths "$tool")"
+  fi
+  say "$tool: 완료"
+}
+
+remove_tool() {
+  local tool=$1 purge=$2 label path
+  say "$tool: 제거"
+  stop_tool "$tool"
+  label=$(agent_label "$tool")
+  [ -z "$label" ] || rm -f "$AGENTS/$label.plist"
+  while IFS= read -r path; do rm -rf "$path"; done < <(installed_paths "$tool")
+  rm -f "$RECEIPTS/$tool"
+  if [ "$purge" = 1 ]; then
+    while IFS= read -r path; do rm -rf "${HOME_DIR:?}/$path"; done < <(fields "$tool" data)
+    say "$tool: 설정 · 로그 삭제"
+  fi
+  [ "$(field "$tool" access)" = none ] ||
+    say "$tool: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용 의 항목은 직접 삭제"
+  [ "$(field "$tool" autostart)" != self ] ||
+    say "$tool: 로그인 항목 등록은 앱이 관리, 남아 있으면 시스템 설정 > 일반 > 로그인 항목 에서 삭제"
+}
+
+signature() {
+  local path=$1 want=$2 info id kind
+  info=$(codesign -dvv "$path" 2>&1) || { echo "서명 없음"; return; }
+  id=$(echo "$info" | sed -n 's/^Identifier=//p')
+  if echo "$info" | grep -q 'linker-signed'; then
+    kind="링커 임시 서명"
+  elif echo "$info" | grep -q '^Signature=adhoc'; then
+    kind="임시 서명"
+  elif echo "$info" | grep -q '^Authority='; then
+    kind="인증서"
+  else
+    kind="알 수 없음"
+  fi
+  if [ "$id" = "$want" ]; then echo "$kind, 식별자 $id"; else echo "$kind, 식별자 $id (표: $want)"; fi
+}
+
+status_tool() {
+  local tool=$1 path have=0 total=0 present= missing= receipt label plist target proc exe pid comm running= sig= ident
+  echo "$tool  $(field "$tool" desc)"
+  while IFS= read -r path; do
+    total=$((total + 1))
+    if [ -e "$path" ]; then
+      have=$((have + 1))
+      present="$present $(short "$path")"
+    else
+      missing="$missing $(short "$path")"
+    fi
+  done < <(installed_paths "$tool")
+  if [ "$have" = 0 ]; then
+    echo "  설치       없음"
+  elif [ "$have" = "$total" ]; then
+    echo "  설치       설치됨 ($(echo $present))"
+  else
+    echo "  설치       일부만 ($(echo $present), 없음: $(echo $missing))"
+  fi
+
+  receipt="$RECEIPTS/$tool"
+  if [ -f "$receipt" ]; then
+    local mine now
+    mine=$(cat "$receipt")
+    now=$(tool_commit "$tool")
+    if [ "$mine" = "$now" ]; then echo "  버전       $mine"; else echo "  버전       $mine (저장소 $now)"; fi
+  elif [ "$have" -gt 0 ]; then
+    echo "  버전       기록 없음 ($NAME 로 설치하지 않음, 저장소 $(tool_commit "$tool"))"
+  else
+    echo "  버전       -"
+  fi
+
+  if read -r proc exe < <(main_process "$tool"); then
+    while read -r pid comm; do
+      [ "${comm##*/}" = "$proc" ] || continue
+      if [ "$comm" = "$exe" ]; then
+        running="$running, 실행 중 (pid $pid)"
+      else
+        running="$running, 설치 위치 밖에서 실행 중 (pid $pid: $(short "$comm"))"
+      fi
+    done < <(probe ps -axo pid=,comm= || true)
+    if [ -n "$running" ]; then echo "  실행       ${running#, }"; else echo "  실행       중지"; fi
+  else
+    echo "  실행       - (상주하지 않음)"
+  fi
+
+  label=$(agent_label "$tool")
+  if [ -n "$label" ]; then
+    plist=$AGENTS/$label.plist
+    if [ ! -f "$plist" ]; then
+      echo "  자동 실행  없음 (LaunchAgent $label)"
+    else
+      target=$(plutil -extract ProgramArguments.0 raw -o - "$plist" 2>/dev/null) || target="?"
+      read -r proc exe < <(main_process "$tool")
+      if [ "$target" = "$exe" ]; then
+        echo "  자동 실행  LaunchAgent $label"
+      else
+        echo "  자동 실행  LaunchAgent $label, 다른 실행 파일을 가리킴 ($(short "$target"))"
+      fi
+    fi
+  elif [ "$(field "$tool" autostart)" = self ]; then
+    echo "  자동 실행  앱이 직접 등록 (로그인 항목, 이 도구로는 확인 불가)"
+  else
+    echo "  자동 실행  없음"
+  fi
+
+  if [ "$have" -gt 0 ]; then
+    while read -r path ident; do
+      path=$(dest_dir "$tool")/${path##*/}
+      [ -e "$path" ] || continue
+      sig="$sig; ${path##*/}: $(signature "$path" "$ident")"
+    done < <(fields "$tool" file)
+    [ "$total" = 1 ] && sig="; ${sig#*: }"
+    echo "  서명       ${sig#; }"
+  else
+    echo "  서명       -"
+  fi
+}
+
+pick_tools() {
+  local names ans n i tool picked=
+  names=$(tools)
+  say "설치할 도구 (번호를 공백으로 구분, a: 전체)"
+  i=0
+  for tool in $names; do
+    i=$((i + 1))
+    if [ -f "$RECEIPTS/$tool" ]; then n=" [설치됨]"; else n=; fi
+    say "  $i) $tool - $(field "$tool" desc)$n"
+  done
+  printf '> ' >&2
+  read -r ans || true
+  [ -n "$ans" ] || die "선택 없음"
+  [ "$ans" != a ] || { echo $names; return; }
+  for n in $ans; do
+    case $n in '' | *[!0-9]*) die "번호가 아님: $n" ;; esac
+    tool=$(echo "$names" | sed -n "${n}p")
+    [ -n "$tool" ] || die "없는 번호: $n"
+    picked="$picked $tool"
+  done
+  echo $picked
+}
+
+known() {
+  local tool
+  for tool in "$@"; do
+    tools | grep -x -- "$tool" >/dev/null || die "표에 없는 도구: $tool (있는 도구: $(echo $(tools)))"
+  done
+}
+
+check_table
+[ -z "$TEST_ROOT" ] || say "[시험 모드] 설치 위치: $TEST_ROOT"
+
+cmd=${1:-help}
+[ $# = 0 ] || shift
+case $cmd in
+  status)
+    [ $# = 0 ] || die "status 는 인자를 받지 않음"
+    first=1
+    for tool in $(tools); do
+      [ "$first" = 1 ] || echo
+      first=0
+      status_tool "$tool"
+    done
+    ;;
+  install)
+    if [ $# = 0 ]; then
+      picked=$(pick_tools)
+      set -- $picked
+    fi
+    known "$@"
+    resolve_identity
+    STAGE=$(mktemp -d "${TMPDIR:-/tmp}/$NAME.XXXXXX")
+    trap 'rm -rf "$STAGE"' EXIT
+    for tool in "$@"; do install_tool "$tool"; done
+    ;;
+  remove)
+    purge=0
+    names=
+    for arg in "$@"; do
+      case $arg in
+        --purge) purge=1 ;;
+        -*) die "모르는 옵션: $arg" ;;
+        *) names="$names $arg" ;;
+      esac
+    done
+    [ -n "$names" ] || die "제거할 도구를 지정"
+    known $names
+    for tool in $names; do remove_tool "$tool" "$purge"; done
+    ;;
+  help | -h | --help) usage ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

@@ -33,7 +33,6 @@ fails() { ! "$@"; }
 
 tools() { awk '/^\[.+\]$/ { print substr($0, 2, length($0) - 2) }' "$TABLE"; }
 
-# Values of one table key for one tool, read independently of the tool's own parser.
 table() {
   awk -v tool="$1" -v key="$2" '
     /^\[.+\]$/ { cur = substr($0, 2, length($0) - 2); next }
@@ -118,7 +117,6 @@ data_absent() { local p; while IFS= read -r p; do [ ! -e "$ROOT/home/$p" ] || re
 
 snapshot() { (cd "$ROOT" && find bin Applications LaunchAgents home -type f -exec shasum {} + 2>/dev/null | sort); }
 
-# Real install locations and running processes, read only, to prove the run left them alone.
 real_state() {
   local tool path lbl name
   for tool in $(tools); do

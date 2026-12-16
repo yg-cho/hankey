@@ -49,7 +49,6 @@ fi
 RECEIPTS="$HOME_DIR/Library/Application Support/$NAME"
 DOMAIN=gui/$(id -u)
 
-# Changes the running system (launchd, processes). Test mode records the call instead.
 act() {
   if [ -n "$TEST_ROOT" ]; then
     echo "$*" >>"$TEST_ROOT/calls.log"
@@ -58,7 +57,6 @@ act() {
   "$@"
 }
 
-# Reads the running system (launchd, processes, keychain). Test mode sees nothing.
 probe() {
   [ -z "$TEST_ROOT" ] || return 1
   "$@"
@@ -142,7 +140,6 @@ dest_dir() {
   esac
 }
 
-# Installed paths, one per line.
 installed_paths() {
   local dest
   dest=$(dest_dir "$1")
@@ -155,7 +152,6 @@ agent_label() {
   case $auto in agent\ *) echo "${auto#agent }" ;; esac
 }
 
-# Name and installed path of the process that autostart keeps running, if any.
 main_process() {
   local tool=$1 auto app name
   auto=$(field "$tool" autostart)

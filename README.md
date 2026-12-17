@@ -1,6 +1,8 @@
-# MacUtils
+# macutils
 
 맥 도구 4종 저장소와 설치 도구 `macutils`. 명령 1개로 원하는 도구만 설치 · 추가 설치 · 제거.
+
+기존 `hankey` 저장소에 나머지 도구 3종을 합친 저장소. HanKey 소스는 `apps/hankey`.
 
 ## 도구
 
